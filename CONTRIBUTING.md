@@ -24,7 +24,9 @@ The content checker inspects the actual index at commit time and every outgoing 
 
 Follow the [documentation and asset rules](docs/repository-boundaries.md#current-documentation-and-history). Keep each prose paragraph and logical list item on one source line, relying on editor soft wrapping; preserve structural and code newlines.
 
-Use the issue templates for bug reports and feature requests; [Support](SUPPORT.md) explains where to ask questions and report vulnerabilities. Automated dependency PRs require review and the same checks as other changes; update the worker lockfile with its manifest, retain pinned Action revisions, and review runtime/license effects before merging. Worker updates use the [uv Dependabot integration](https://docs.astral.sh/uv/guides/integration/dependabot/).
+Use the issue templates for bug reports and feature requests. [Support](SUPPORT.md) explains where to ask questions and report vulnerabilities.
+
+Submit dependency updates through the usual pull request workflow. Update the worker lockfile with its manifest, keep GitHub Actions pinned to commit SHAs, and review runtime and license changes before merging.
 
 ## Licensing and releases
 
