@@ -3,8 +3,10 @@ import Foundation
 /// The parser and planner are pinned together. Portable files persist source ranges
 /// and identities; rendered text and normalized payloads are rebuilt and verified.
 public struct MarkdownPlan: Equatable, Sendable {
-    public static let version = "markdown-plan.v5"
-    static let supportedVersions = ["markdown-plan.v1", "markdown-plan.v2", "markdown-plan.v3", "markdown-plan.v4", version]
+    static let v5 = "markdown-plan.v5"
+    static let v6 = "markdown-plan.v6"
+    public static let version = v6
+    static let supportedVersions = ["markdown-plan.v1", "markdown-plan.v2", "markdown-plan.v3", "markdown-plan.v4", v5, v6]
     public private(set) var planVersion: String
     public static let detectorVersion = "markdown-detection.v2"
 
@@ -19,6 +21,7 @@ public struct MarkdownPlan: Equatable, Sendable {
         var quoteDepth = 0
         var marker: String?
         var literal: String?
+        var leadingSyntax = ""
         var continuation = ""
         var metadataKey: String?
     }
@@ -50,9 +53,19 @@ public struct MarkdownPlan: Equatable, Sendable {
     }
     private var signatures: [UUID: Signature]
 
+    static func inlinePrefix(for version: String) -> MarkdownInline.Prefix {
+        version == Self.v6 ? .scalar : .legacy
+    }
+
+    private var usesV5Validation: Bool { planVersion == Self.v5 || planVersion == Self.v6 }
+
+    func inline(_ text: String, tableCell: Bool = false) throws -> MarkdownInline {
+        try MarkdownInline(text, references: references, tableCell: tableCell, prefix: Self.inlinePrefix(for: planVersion))
+    }
+
     public func upgradedForRetry() -> Self {
         var copy = self
-        if planVersion == "markdown-plan.v4" { copy.planVersion = Self.version }
+        if planVersion == "markdown-plan.v4" { copy.planVersion = Self.v5 }
         return copy
     }
 
@@ -119,11 +132,12 @@ public struct MarkdownPlan: Equatable, Sendable {
         var prose: [String] = []
         var payloads: [UUID: String] = [:]
         var signatures: [UUID: Signature] = [:]
+        let prefix = inlinePrefix(for: version)
         for index in tops.indices {
             for blockIndex in tops[index].blocks.indices {
                 var block = tops[index].blocks[blockIndex]
                 if let edit = block.edit, !block.payload.isEmpty {
-                    let inline = try MarkdownInline(block.payload, references: references)
+                    let inline = try MarkdownInline(block.payload, references: references, prefix: prefix)
                     if inline.hasProse {
                         prose.append(inline.prose)
                         let fragments = try inline.fragments()
@@ -134,7 +148,7 @@ public struct MarkdownPlan: Equatable, Sendable {
                             )
                             units.append(unit)
                             payloads[unit.id] = fragment
-                            signatures[unit.id] = Signature(fragments.count == 1 ? inline : try MarkdownInline(fragment, references: references))
+                            signatures[unit.id] = Signature(fragments.count == 1 ? inline : try MarkdownInline(fragment, references: references, prefix: prefix))
                             block.units.append(unit.id)
                         }
                     }
@@ -178,7 +192,7 @@ public struct MarkdownPlan: Equatable, Sendable {
     }
 
     public func preparedBatch(_ translations: [UnitTranslation], language: Language, newUnitIDs: Set<UUID>) throws -> [UnitTranslation] {
-        guard planVersion == Self.version else {
+        guard usesV5Validation else {
             try validateBatch(translations, language: language, newUnitIDs: newUnitIDs)
             return translations
         }
@@ -195,8 +209,8 @@ public struct MarkdownPlan: Equatable, Sendable {
             var text = literalBlockMarkers(in: raw, unit: id, block: block)
             if text.contains("*") || text.contains("_"),
                let expected = signatures[id], expected.ordered.contains("em") || expected.ordered.contains("strong"),
-               let inline = try? MarkdownInline(text, references: references) {
-                text = inline.repairEmphasis(in: text, original: input, references: references)
+               let parsed = try? inline(text) {
+                text = parsed.repairEmphasis(in: text, original: input, references: references)
             }
             if !TextIdentity.equal(raw, text) {
                 rawReplies[id] = raw
@@ -238,11 +252,11 @@ public struct MarkdownPlan: Equatable, Sendable {
             guard MarkdownInline.validShape(translation.text, source: original) else {
                 throw failure(.textShape, for: [translation])
             }
-            guard let actual = try? MarkdownInline(translation.text, references: references) else {
+            guard let actual = try? inline(translation.text) else {
                 throw failure(.inlineParse, for: [translation])
             }
             let difference: ValidationFailure.Difference?
-            if planVersion == Self.version {
+            if usesV5Validation {
                 difference = Self.signatureChange(expected.protected, actual.protectedSignature).map {
                     .inlineStructure(expected: $0.expected, received: $0.received)
                 }
@@ -256,9 +270,9 @@ public struct MarkdownPlan: Equatable, Sendable {
                 if Self.hasUnescapedPipe(translation.text) { throw failure(.tablePipe, for: [translation]) }
                 // Preserve raw code spelling above, and check links that only
                 // resolve once GFM removes the table delimiter escape.
-                if planVersion == Self.version, original.contains(#"\|"#) || translation.text.contains(#"\|"#) {
-                    guard let sourceCell = try? MarkdownInline(original, references: references, tableCell: true),
-                          let targetCell = try? MarkdownInline(translation.text, references: references, tableCell: true) else {
+                if usesV5Validation, original.contains(#"\|"#) || translation.text.contains(#"\|"#) {
+                    guard let sourceCell = try? inline(original, tableCell: true),
+                          let targetCell = try? inline(translation.text, tableCell: true) else {
                         throw failure(.inlineParse, for: [translation])
                     }
                     if let change = Self.signatureChange(sourceCell.protectedSignature, targetCell.protectedSignature) {
@@ -368,8 +382,9 @@ public struct MarkdownPlan: Equatable, Sendable {
         let pieces = block.units.compactMap { values[$0] }
         guard pieces.count == block.units.count else { return nil }
         let separator = language == .en ? " " : ""
-        if planVersion == "markdown-plan.v5", pieces.count > 1, block.metadataKey == nil {
-            guard let joined = MarkdownFragmentJoin.payload(pieces, separator: separator, references: references, tableCell: block.kind.isTableCell) else {
+        if usesV5Validation, pieces.count > 1, block.metadataKey == nil {
+            guard let joined = MarkdownFragmentJoin.payload(pieces, separator: separator, references: references, tableCell: block.kind.isTableCell,
+                    prefix: Self.inlinePrefix(for: planVersion)) else {
                 try invalidJoin(block)
                 return nil
             }
@@ -386,9 +401,13 @@ public struct MarkdownPlan: Equatable, Sendable {
             guard !block.units.isEmpty, let edit = block.edit, let local = edit.offset(by: -offset),
                   let payload = try translatedPayload(block, values: values, language: language, invalidJoin: invalidJoin) else { return nil }
             if block.metadataKey != nil {
-                return (local, TextIdentity.equal(payload, block.payload) ? source.substring(utf16: edit)! : MarkdownMetadata.quoted(payload), block.units)
+                let text = TextIdentity.equal(payload, block.payload) ? source.substring(utf16: edit)!
+                    : block.leadingSyntax + MarkdownMetadata.quoted(payload)
+                return (local, text, block.units)
             }
-            return (local, payload.replacingOccurrences(of: "\n", with: "\n" + block.continuation), block.units)
+            let options: String.CompareOptions = planVersion == Self.v6 ? .literal : []
+            let text = block.leadingSyntax + payload.replacingOccurrences(of: "\n", with: "\n" + block.continuation, options: options)
+            return (local, text, block.units)
         }.sorted { $0.range.location < $1.range.location }
     }
 

@@ -39,14 +39,33 @@ struct MarkdownCoordinates {
         return offsets[byte]
     }
 
-    func range(_ range: SourceRange?) -> TextRange? {
+    func scalarRange(_ range: SourceRange?) -> TextRange? {
         guard let range, let start = offset(range.lowerBound), let end = offset(range.upperBound),
               end >= start else { return nil }
-        let result = TextRange(location: start, length: end - start)
-        return text.hasValidRange(result) ? result : nil
+        return TextRange(location: start, length: end - start)
+    }
+
+    func range(_ range: SourceRange?, includingLeadingSyntax: Bool = false) -> TextRange? {
+        guard let exact = scalarRange(range) else { return nil }
+        if includingLeadingSyntax { return text.rangeIncludingLeadingMarkdownSyntax(exact)?.range }
+        return text.hasValidRange(exact) ? exact : nil
     }
 
     func text(_ range: SourceRange?) -> String? { self.range(range).flatMap { text.substring(utf16: $0) } }
+}
+
+extension String {
+    /// The parser can place the start after an ASCII prefix within one grapheme.
+    /// Store the full grapheme range, and copy the enclosed syntax on replacement.
+    func rangeIncludingLeadingMarkdownSyntax(_ range: TextRange) -> (range: TextRange, syntax: String)? {
+        if hasValidRange(range) { return (range, "") }
+        guard range.location > 0, let end = range.end, utf16Index(at: end) != nil else { return nil }
+        let start = range.location - 1
+        guard let index = utf16Index(at: start),
+              let leading = unicodeScalars[index...].first,
+              leading == " " || leading == ">" || leading == "|" else { return nil }
+        return (.init(location: start, length: end - start), String(leading))
+    }
 }
 
 struct MarkdownSource {
@@ -215,19 +234,20 @@ struct MarkdownSource {
     }
 
     func plan(version: String) throws -> MarkdownPlan {
+        let prefix = MarkdownPlan.inlinePrefix(for: version)
         var tops: [MarkdownPlan.Top] = []
         var cursor = 0
         if let frontmatter, let text = source.substring(utf16: frontmatter) {
             let blocks: [MarkdownPlan.Block] = version == "markdown-plan.v1"
                 ? [.init(kind: .literal, range: frontmatter, literal: text)]
-                : MarkdownMetadata.blocks(text, range: frontmatter)
+                : MarkdownMetadata.blocks(text, range: frontmatter, prefix: prefix)
             tops.append(.init(range: frontmatter, blocks: blocks, startsSection: false, isMetadata: true))
             cursor = frontmatter.end ?? 0
         }
         for node in roots {
-            guard let range = coordinates.range(node.range), let end = range.end else { throw MarkdownPlan.invalidPlan }
+            guard let range = coordinates.range(node.range, includingLeadingSyntax: prefix == .scalar), let end = range.end else { throw MarkdownPlan.invalidPlan }
             appendGap(from: cursor, to: range.location, in: &tops)
-            var blocks = try blocks(node)
+            var blocks = try blocks(node, prefix: prefix)
             if blocks.isEmpty, let raw = source.substring(utf16: range) {
                 blocks = [.init(kind: .literal, range: range, literal: raw)]
             }
@@ -256,8 +276,8 @@ struct MarkdownSource {
         tops.append(.init(range: range, blocks: [.init(kind: .literal, range: range, literal: raw)], startsSection: false))
     }
 
-    private func blocks(_ node: any Markup, listDepth: Int = 0, quoteDepth: Int = 0, marker: String? = nil) throws -> [MarkdownPlan.Block] {
-        let range = coordinates.range(node.range)
+    private func blocks(_ node: any Markup, listDepth: Int = 0, quoteDepth: Int = 0, marker: String? = nil, prefix: MarkdownInline.Prefix) throws -> [MarkdownPlan.Block] {
+        let range = coordinates.range(node.range, includingLeadingSyntax: prefix == .scalar)
         if let table = node as? Table, let range {
             let id = UUID()
             let rows = [Array(table.head.children)] + table.body.children.map { Array($0.children) }
@@ -270,8 +290,8 @@ struct MarkdownSource {
                     default: .leading
                     }
                     let kind = MarkdownReadingBlockKind.tableCell(.init(tableID: id, row: row, column: column, columnCount: alignments.count, alignment: alignment, header: row == 0))
-                    return try inlineBlock(cell, range: coordinates.range(cell.range) ?? .init(location: range.end ?? range.location, length: 0),
-                                           kind: kind, listDepth: listDepth, quoteDepth: quoteDepth, marker: nil)
+                    return try inlineBlock(cell, range: coordinates.range(cell.range, includingLeadingSyntax: prefix == .scalar) ?? .init(location: range.end ?? range.location, length: 0),
+                                           kind: kind, listDepth: listDepth, quoteDepth: quoteDepth, marker: nil, prefix: prefix)
                 }
             }
         }
@@ -285,37 +305,46 @@ struct MarkdownSource {
                 case nil: label = start.map { "\($0 + UInt(index))." } ?? "•"
                 }
                 return try child.children.enumerated().flatMap { childIndex, block in
-                    try blocks(block, listDepth: listDepth + 1, quoteDepth: quoteDepth, marker: childIndex == 0 ? label : nil)
+                    try blocks(block, listDepth: listDepth + 1, quoteDepth: quoteDepth, marker: childIndex == 0 ? label : nil, prefix: prefix)
                 }
             }
         }
         if node is BlockQuote {
             return try node.children.enumerated().flatMap { index, child in
-                try blocks(child, listDepth: listDepth, quoteDepth: quoteDepth + 1, marker: index == 0 ? marker : nil)
+                try blocks(child, listDepth: listDepth, quoteDepth: quoteDepth + 1, marker: index == 0 ? marker : nil, prefix: prefix)
             }
         }
         guard let range else { throw MarkdownPlan.invalidPlan }
         if let heading = node as? Heading {
-            return [try inlineBlock(node, range: range, kind: .heading(level: heading.level), listDepth: listDepth, quoteDepth: quoteDepth, marker: marker)]
+            return [try inlineBlock(node, range: range, kind: .heading(level: heading.level), listDepth: listDepth, quoteDepth: quoteDepth, marker: marker, prefix: prefix)]
         }
         if node is Paragraph {
-            return [try inlineBlock(node, range: range, kind: .paragraph, listDepth: listDepth, quoteDepth: quoteDepth, marker: marker)]
+            return [try inlineBlock(node, range: range, kind: .paragraph, listDepth: listDepth, quoteDepth: quoteDepth, marker: marker, prefix: prefix)]
         }
         let kind: MarkdownReadingBlockKind = node is CodeBlock ? .code : node is ThematicBreak ? .rule : .literal
         let literal = (node as? CodeBlock)?.code ?? source.substring(utf16: range)
         return [.init(kind: kind, range: range, listDepth: listDepth, quoteDepth: quoteDepth, marker: marker, literal: literal)]
     }
 
-    private func inlineBlock(_ node: any Markup, range: TextRange, kind: MarkdownReadingBlockKind, listDepth: Int, quoteDepth: Int, marker: String?) throws -> MarkdownPlan.Block {
+    private func inlineBlock(_ node: any Markup, range: TextRange, kind: MarkdownReadingBlockKind, listDepth: Int, quoteDepth: Int, marker: String?, prefix: MarkdownInline.Prefix) throws -> MarkdownPlan.Block {
         var result = MarkdownPlan.Block(kind: kind, range: range, listDepth: listDepth, quoteDepth: quoteDepth, marker: marker)
         guard node.childCount > 0, let raw = source.substring(utf16: range) else { return result }
         var start = range.location
         var end = range.end ?? start
         var content = raw[...]
+        if prefix == .scalar, let exact = coordinates.scalarRange(node.range), exact.location > start {
+            content = Substring(String(decoding: content.utf8.dropFirst(exact.location - start), as: UTF8.self))
+            start = exact.location
+        }
         if node is Heading {
-            if let headingMarker = content.range(of: #"^#{1,6}[ \t]+"#, options: .regularExpression) {
-                start += content[headingMarker].utf16.count
-                content = content[headingMarker.upperBound...]
+            let pattern = #"^#{1,6}[ \t]+"#
+            let markerLength: Int = switch prefix {
+            case .legacy: content.range(of: pattern, options: .regularExpression).map { content[$0].utf16.count } ?? 0
+            case .scalar: (String(content) as NSString).range(of: pattern, options: .regularExpression).length
+            }
+            if markerLength > 0 {
+                start += markerLength
+                content = Substring(String(decoding: content.utf8.dropFirst(markerLength), as: UTF8.self))
             } else if let lineEnd = content.lastIndex(where: \.isNewline),
                       content[content.index(after: lineEnd)...].allSatisfy({ $0 == "=" || $0 == "-" || $0.isWhitespace }) {
                 content = content[..<lineEnd]
@@ -323,9 +352,12 @@ struct MarkdownSource {
             }
         }
         if case .tableCell = kind {
-            let leading = content.prefix(while: { $0 == " " || $0 == "\t" })
-            start += leading.utf16.count
-            content = content.dropFirst(leading.count)
+            let leading: Int = switch prefix {
+            case .legacy: content.prefix(while: { $0 == " " || $0 == "\t" }).utf16.count
+            case .scalar: content.utf8.prefix(while: { $0 == 0x20 || $0 == 0x09 }).count
+            }
+            start += leading
+            content = Substring(String(decoding: content.utf8.dropFirst(leading), as: UTF8.self))
             let trailing = content.reversed().prefix(while: { $0 == " " || $0 == "\t" })
             end -= trailing.count
             content = content.dropLast(trailing.count)
@@ -339,17 +371,9 @@ struct MarkdownSource {
         var rawOffset = start
         var rawCursor = content.startIndex
         for (index, line) in lines.enumerated() {
-            var prose = line
-            if index > 0 {
-                var quotes = quoteDepth
-                prose = line.drop(while: { $0 == " " || $0 == "\t" })
-                while quotes > 0, prose.first == ">" {
-                    prose = prose.dropFirst().drop(while: { $0 == " " || $0 == "\t" })
-                    quotes -= 1
-                }
-                if continuation == nil { continuation = String(line[..<prose.startIndex]) }
-            }
-            lineStarts.append(rawOffset + line[..<prose.startIndex].utf16.count)
+            let (leading, prose) = index == 0 ? ("", line) : continuationLine(line, quoteDepth: quoteDepth, prefix: prefix)
+            if index == 1 { continuation = leading }
+            lineStarts.append(rawOffset + leading.utf16.count)
             normalizedLines.append(String(prose))
             rawOffset += line.utf16.count
             rawCursor = content.index(rawCursor, offsetBy: line.count)
@@ -381,12 +405,38 @@ struct MarkdownSource {
             }
         }
         let payload = pieces.joined().trimmingWhitespaceSplit().core
-        let edit = TextRange(location: start, length: end - start)
+        var edit = TextRange(location: start, length: end - start)
+        if prefix == .scalar, let expanded = source.rangeIncludingLeadingMarkdownSyntax(edit) {
+            edit = expanded.range
+            result.leadingSyntax = expanded.syntax
+        }
         guard edit.isWithin(range), source.hasValidRange(edit) else { throw MarkdownPlan.invalidPlan }
         result.edit = edit
-        result.payload = try Self.explicitReferences(payload, references: references)
+        result.payload = try Self.explicitReferences(payload, references: references, prefix: prefix)
         result.continuation = continuation ?? ""
         return result
+    }
+
+    private func continuationLine(_ line: Substring, quoteDepth: Int, prefix: MarkdownInline.Prefix) -> (String, Substring) {
+        var quotes = quoteDepth
+        if prefix == .legacy {
+            var prose = line.drop(while: { $0 == " " || $0 == "\t" })
+            while quotes > 0, prose.first == ">" {
+                prose = prose.dropFirst().drop(while: { $0 == " " || $0 == "\t" })
+                quotes -= 1
+            }
+            return (String(line[..<prose.startIndex]), prose)
+        }
+        func isPadding(_ byte: UInt8) -> Bool { byte == 0x20 || byte == 0x09 }
+        let bytes = line.utf8
+        var prose = bytes.drop(while: isPadding)
+        while quotes > 0, prose.first == 0x3E {
+            prose = prose.dropFirst().drop(while: isPadding)
+            quotes -= 1
+        }
+        guard prose.startIndex != bytes.startIndex else { return ("", line) }
+        return (String(decoding: bytes[..<prose.startIndex], as: UTF8.self),
+                Substring(String(decoding: prose, as: UTF8.self)))
     }
 
     /// Locate the suffix after a link's first balanced bracket pair.
@@ -411,10 +461,10 @@ struct MarkdownSource {
         return String(raw[raw.index(after: end)...])
     }
 
-    private static func explicitReferences(_ payload: String, references: MarkdownReferences) throws -> String {
+    private static func explicitReferences(_ payload: String, references: MarkdownReferences, prefix: MarkdownInline.Prefix) throws -> String {
         let selected = references.definitions(for: payload)
         guard !selected.isEmpty else { return payload }
-        let text = "x " + payload
+        let text = MarkdownInline.Prefix.text + payload
         let coordinates = MarkdownCoordinates(text)
         let doc = try parse(text + "\n\n" + selected)
         var nodes = Array(doc.children)
@@ -435,6 +485,6 @@ struct MarkdownSource {
         for (range, replacement) in edits.sorted(by: { $0.0.location > $1.0.location }) {
             result.replaceCharacters(in: NSRange(location: range.location, length: range.length), with: replacement)
         }
-        return String((result as String).dropFirst(2))
+        return prefix.removing(from: result as String)
     }
 }

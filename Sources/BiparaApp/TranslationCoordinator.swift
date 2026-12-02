@@ -88,7 +88,7 @@ public final class TranslationCoordinator: ObservableObject {
     /// main actor, serialized with Settings persistence. Missing/changed
     /// configurations and missing keys are local typed errors; an already
     /// dispatched request keeps its original key.
-    public typealias CredentialResolver = @MainActor (RuntimeModelBinding) throws -> String
+    public typealias CredentialResolver = @MainActor @Sendable (RuntimeModelBinding) throws -> String
 
     public func translate(
         tabIndex: Int,
@@ -157,7 +157,7 @@ public final class TranslationCoordinator: ObservableObject {
         workspace: WorkspaceStore,
         snapshot: JobSnapshot,
         binding: RuntimeModelBinding,
-        credential: CredentialResolver
+        credential: @escaping CredentialResolver
     ) async throws {
         try Task.checkCancellation()
         guard let index = attempt.index(in: workspace) else { return }
@@ -173,7 +173,7 @@ public final class TranslationCoordinator: ObservableObject {
             throw CoordinatorError.retiredPromptVersion
         }
         var original = tab.document
-        if tab.job.snapshot != nil || original.jobSnapshot != nil, let savedPlan = original.markdownPlan {
+        if tab.job.snapshot != nil, let savedPlan = original.markdownPlan {
             let upgraded = savedPlan.upgradedForRetry()
             if upgraded.planVersion != savedPlan.planVersion {
                 let saved = original.translations
@@ -184,29 +184,32 @@ public final class TranslationCoordinator: ObservableObject {
             }
         }
         try Task.checkCancellation()
-        guard let index = attempt.index(in: workspace), workspace.tabs[index].contentGeneration == tab.contentGeneration else { return }
         let direction: (Language, Language)
         switch original.resolvedDirection {
         case .enToZh: direction = (.en, .zh)
         case .zhToEn: direction = (.zh, .en)
         case nil, .auto: direction = try Self.resolveDirection(original.requestedDirection, source: original.markdownPlan?.prose ?? original.source)
         }
-        let resolved = JobSnapshot(
-            jobID: snapshot.jobID, sourceRevision: snapshot.sourceRevision,
-            sourceLanguage: direction.0, targetLanguage: direction.1,
-            provider: snapshot.provider, model: snapshot.model, profile: snapshot.profile,
-            effort: snapshot.effort,
-            // Retained snapshots keep their recorded prompt versions;
-            // availability was preflighted above (D4).
-            translationPromptVersion: snapshot.translationPromptVersion,
-            alignmentPromptVersion: snapshot.alignmentPromptVersion, configurationRevision: snapshot.configurationRevision)
+        var resolved = snapshot
+        resolved.sourceLanguage = direction.0
+        resolved.targetLanguage = direction.1
+        original.recordJob(resolved)
         let finished = Set(original.translations.map(\.unitID))
         let units = original.units.filter { !finished.contains($0.id) }
         let plan = SourcePlan(source: original.source, paragraphs: original.paragraphs, units: units, markdownPlan: original.markdownPlan)
         let initialBatches = try SourcePlanner.formBatches(plan)
         guard !initialBatches.isEmpty else { return }
+        let changesDocument = original.jobSnapshot != tab.document.jobSnapshot
+            || original.resolvedDirection != tab.document.resolvedDirection
+            || original.markdownPlan?.planVersion != tab.document.markdownPlan?.planVersion
+        if changesDocument {
+            try await Task.detached { [original] in try Self.checkDocumentSize(original) }.value
+            try Task.checkCancellation()
+        }
+        guard let index = attempt.index(in: workspace), workspace.tabs[index].contentGeneration == tab.contentGeneration else { return }
         workspace.withTab(index) { tab in
-            if original.markdownPlan?.planVersion != tab.document.markdownPlan?.planVersion {
+            if changesDocument {
+                tab.document.recordJob(resolved)
                 tab.document.markdownPlan = original.markdownPlan
                 tab.contentGeneration += 1
             }
@@ -225,12 +228,12 @@ public final class TranslationCoordinator: ObservableObject {
         let owner = AttemptOwner(workspace.tabs[index])
         attempt.running = owner
         let byID = Dictionary(uniqueKeysWithValues: units.map { ($0.id, $0) })
-        // One child task per in-flight batch; nil `gatewayError` marks a
+        // One child task per in-flight batch; nil error marks a
         // cancellation. Everything mutating shared state happens on this
         // actor when the outcome is consumed.
         enum BatchOutcome: Sendable {
             case success(batchID: Int, unitIDs: [UUID], result: TranslateBatchResult)
-            case failure(batchID: Int, gatewayError: GatewayError?)
+            case failure(batchID: Int, error: (any Error)?)
         }
 
         // A single actor-isolated owner keeps mutable scheduling state out of
@@ -240,6 +243,13 @@ public final class TranslationCoordinator: ObservableObject {
             var firstFailure: (any Error)?
             var rejections: [MarkdownRejection] = []
             let originalCount: Int
+
+            var cancelsSubmittedBatches: Bool {
+                guard let firstFailure else { return false }
+                guard let error = firstFailure as? GatewayError, error.isLocal else { return true }
+                // Submitted siblings can finish or fail their own credential check.
+                return error.code != .configurationUnavailable && error.code != .missingCredential
+            }
 
             init(batches: [TranslationBatch]) {
                 self.batches = batches
@@ -352,28 +362,34 @@ public final class TranslationCoordinator: ObservableObject {
                 if replayBatchID != nil {
                     request.rateLimitReplayDeadline = ContinuousClock.now + WorkerContract.glmAutomaticWaitBudget
                 }
-                let configuration: ModelConfiguration
-                do {
-                    let credentials = try ModelCredentials.decode(credential(binding))
-                    configuration = .init(
-                        provider: resolved.provider, model: resolved.model, profile: resolved.profile,
-                        baseURL: binding.baseURL, effort: resolved.effort, apiKey: credentials.apiKey,
-                        configurationID: binding.configurationID, requestOptions: binding.requestOptions, secretHeaders: credentials.headers
-                    )
-                } catch {
-                    failBatch(batchID, error)
-                    return
-                }
+                let configuration = ModelConfiguration(
+                    provider: resolved.provider, model: resolved.model, profile: resolved.profile,
+                    baseURL: binding.baseURL, effort: resolved.effort,
+                    configurationID: binding.configurationID, requestOptions: binding.requestOptions
+                )
                 let unitIDs = batch.unitIDs
                 inFlight += 1
                 group.addTask { [gateway = self.gateway, request] in
                     do {
-                        let result = try await gateway.translateBatch(request, configuration: configuration)
+                        let result = try await gateway.translateBatch(request, configuration: configuration) {
+                            guard let current = owner.index(in: workspace),
+                                  workspace.tabs[current].job.activeBatchIDs.contains(batchID) else { throw CancellationError() }
+                            if let failure = schedule.firstFailure { throw failure }
+                            do {
+                                let credentials = try ModelCredentials.decode(credential(binding))
+                                try ModelCredentials.validateKey(credentials.apiKey, for: binding.requestOptions)
+                                return credentials
+                            } catch {
+                                // Parked siblings must observe the failure even if the key is restored before their turn.
+                                if !(error is CancellationError) { schedule.firstFailure = error }
+                                throw error
+                            }
+                        }
                         return .success(batchID: batchID, unitIDs: unitIDs, result: result)
-                    } catch let error as GatewayError {
-                        return .failure(batchID: batchID, gatewayError: error)
+                    } catch is CancellationError {
+                        return .failure(batchID: batchID, error: nil)
                     } catch {
-                        return .failure(batchID: batchID, gatewayError: nil)
+                        return .failure(batchID: batchID, error: error)
                     }
                 }
             }
@@ -397,20 +413,20 @@ public final class TranslationCoordinator: ObservableObject {
                         }
                         let replacements = try queueRecovery(result.incompleteUnitIDs, splitting: false)
                         let rejected = try await commitBatch(result, batchID: batchID, replacements: replacements,
-                                                             owner: owner, workspace: workspace, resolved: resolved)
+                                                             owner: owner, workspace: workspace, language: resolved.targetLanguage)
                         schedule.rejections.append(contentsOf: rejected)
                     } catch is CancellationError {
                         if !cancelledByUser { markCancelled() }
                     } catch {
                         failBatch(batchID, error)
                     }
-                case let .failure(batchID, gatewayError):
+                case let .failure(batchID, error):
                     if Task.isCancelled { markCancelled(); return }
                     guard owner.index(in: workspace) != nil else {
                         abandoned = true
                         return
                     }
-                    if let gatewayError {
+                    if let gatewayError = error as? GatewayError {
                         if schedule.firstFailure == nil, !cancelledByUser, !abandoned, !Task.isCancelled,
                            let delay = gatewayError.glmCooldown(provider: resolved.provider),
                            delay <= WorkerContract.glmAutomaticWaitBudget,
@@ -419,6 +435,8 @@ public final class TranslationCoordinator: ObservableObject {
                         } else if !handleUnitFailure(batchID, gatewayError) {
                             failBatch(batchID, gatewayError)
                         }
+                    } else if let error {
+                        failBatch(batchID, error)
                     } else if schedule.firstFailure == nil && !cancelledByUser {
                         // A cancellation with no earlier failure is the
                         // user cancelling the attempt.
@@ -436,7 +454,7 @@ public final class TranslationCoordinator: ObservableObject {
             while let outcome = await group.next() {
                 inFlight -= 1
                 await handle(outcome, group: &group)
-                if schedule.firstFailure != nil || cancelledByUser {
+                if schedule.cancelsSubmittedBatches || cancelledByUser {
                     // Stop paying for further batches; in-flight siblings
                     // drain and may still commit if they already finished.
                     group.cancelAll()
@@ -476,7 +494,7 @@ public final class TranslationCoordinator: ObservableObject {
     }
 
     private nonisolated static func prepareBatch(
-        _ incoming: [UnitTranslation], document: BiparaDocument, snapshot: JobSnapshot
+        _ incoming: [UnitTranslation], document: BiparaDocument, language: Language
     ) throws -> PreparedBatch {
         let order = Dictionary(uniqueKeysWithValues: document.units.enumerated().map { ($0.element.id, $0.offset) })
         var prepared = PreparedBatch(translations: document.translations)
@@ -487,7 +505,7 @@ public final class TranslationCoordinator: ObservableObject {
             let combined = (prepared.translations + rows).sorted { order[$0.unitID, default: 0] < order[$1.unitID, default: 0] }
             do {
                 if let plan = document.markdownPlan {
-                    prepared.translations = try plan.preparedBatch(combined, language: snapshot.targetLanguage, newUnitIDs: Set(ids))
+                    prepared.translations = try plan.preparedBatch(combined, language: language, newUnitIDs: Set(ids))
                 } else {
                     prepared.translations = combined
                 }
@@ -508,18 +526,20 @@ public final class TranslationCoordinator: ObservableObject {
         if !prepared.accepted.isEmpty {
             var candidate = document
             candidate.translations = prepared.translations
-            candidate.jobSnapshot = snapshot
-            candidate.resolvedDirection = snapshot.sourceLanguage == .en ? .enToZh : .zhToEn
-            guard try DocumentCodec.encode(candidate).count <= WorkerContract.documentFileByteLimit else {
-                throw CoordinatorError.documentTooLarge
-            }
+            try checkDocumentSize(candidate)
         }
         return prepared
     }
 
+    nonisolated static func checkDocumentSize(_ document: BiparaDocument) throws {
+        guard try DocumentCodec.encode(document).count <= WorkerContract.documentFileByteLimit else {
+            throw CoordinatorError.documentTooLarge
+        }
+    }
+
     private func commitBatch(
         _ result: TranslateBatchResult, batchID: Int, replacements: [Int], owner: AttemptOwner,
-        workspace: WorkspaceStore, resolved: JobSnapshot
+        workspace: WorkspaceStore, language: Language
     ) async throws -> [MarkdownRejection] {
         let incoming: [UnitTranslation] = result.translations.map {
             .init(unitID: $0.unitID, text: $0.text, returnedModel: result.meta.returnedModel, completedAt: Date())
@@ -527,7 +547,7 @@ public final class TranslationCoordinator: ObservableObject {
         while let i = owner.index(in: workspace), workspace.tabs[i].job.activeBatchIDs.contains(batchID) {
             let document = workspace.tabs[i].document
             let generation = workspace.tabs[i].contentGeneration
-            let task = Task.detached { try Self.prepareBatch(incoming, document: document, snapshot: resolved) }
+            let task = Task.detached { try Self.prepareBatch(incoming, document: document, language: language) }
             let outcome = await withTaskCancellationHandler { await task.result } onCancel: { task.cancel() }
             try Task.checkCancellation()
             guard let current = owner.index(in: workspace), workspace.tabs[current].job.activeBatchIDs.contains(batchID) else { break }
@@ -538,8 +558,6 @@ public final class TranslationCoordinator: ObservableObject {
                     _ = tab.job.apply(.batchNeedsRecovery(batchID: batchID, replacementIDs: replacements))
                 } else {
                     tab.document.translations = prepared.translations
-                    tab.document.jobSnapshot = resolved
-                    tab.document.resolvedDirection = resolved.sourceLanguage == .en ? .enToZh : .zhToEn
                     tab.contentGeneration += 1
                     _ = tab.job.apply(.batchSucceeded(batchID: batchID, unitIDs: prepared.accepted, replacementIDs: replacements))
                 }

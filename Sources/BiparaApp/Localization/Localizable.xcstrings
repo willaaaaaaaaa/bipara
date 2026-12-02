@@ -441,6 +441,16 @@
         }
       }
     },
+    "A space is joined to another character at a translation boundary. Edit that passage and try again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "翻译单元边界处的空白与另一个字符组合在一起。请编辑该处后重试。"
+          }
+        }
+      }
+    },
     "The selected format could not be applied.": {
       "localizations": {
         "zh-Hans": {

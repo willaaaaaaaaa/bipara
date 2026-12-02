@@ -71,7 +71,7 @@ Model output is untrusted data. Validate its structure and resolve spans against
 | Long text | No missing/duplicated passages after splitting; measured responsiveness and documented tested size limits |
 | Task lifecycle | Cancellation, partial failure/retry, edits during requests, and stale-response protection |
 | Multiple documents | Independent drafts, progress, results, and layout; background completion while switching tabs; closing one tab cannot cancel or overwrite another |
-| Providers | Real calls for OpenAI, Kimi, GLM and DeepSeek with eligible accounts, plus deterministic offline tests for request/response handling |
+| Providers | Collect real-call evidence with eligible accounts for OpenAI, Kimi, GLM and DeepSeek, alongside deterministic offline checks. Attribute each result to its protocol and endpoint. Track OpenAI Responses and Anthropic Messages coverage separately from retained Chat Completions profiles |
 | Configuration | Keys/endpoint overrides absent from exports/logs; independent model entries and credentials; correct endpoint/effort mapping; offline migration; no reliance on developer-local configuration |
 | Settings | Independent model management and shared active selection in Settings and the toolbar. Unique localized menu/shortcut/title, saved direction independent of interface language, draft cancellation and stable job snapshots. |
 | Appearance | System-default behavior and explicit Light/Dark overrides across windows, text and native selection; runtime switching preserves reading/task state |

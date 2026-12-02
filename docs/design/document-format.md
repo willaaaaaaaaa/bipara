@@ -15,7 +15,7 @@ Required root keys: `format`, `schema_version`, `document_id`, `title`, `source`
 | `paragraphs` | Ordered paragraph records below |
 | `units` | Ordered unit records below |
 | `translations` | Completed unit records only, in source order |
-| `job_snapshot` | Null before any job, otherwise the immutable job configuration below |
+| `job_snapshot` | Null until a translation starts. A confirmed job records its resolved direction and immutable configuration before the first result, including when zero units have completed. |
 | `layout` | `side_by_side` or `paragraphs` |
 | `reading_anchor` | Null or `{paragraph_id, side, fraction}`; side is `source`/`translation`, fraction is a finite number in [0,1] |
 
@@ -95,8 +95,8 @@ Schema 3 adds the following root fields to the shared records above.
 | --- | --- |
 | `content_format` | Object containing `requested` (`auto`, `markdown` or `plain_text`), `resolved` (`markdown` or `plain_text`) and nullable `detector_version`. Explicit choices match the resolved format. Auto records the detector version. |
 | `reading_mode` | `rendered` or `source`. Plain text uses `source`. |
-| `markdown_plan_version` | New Markdown documents use `markdown-plan.v5`. Open restores the saved plan and its unit IDs. Explicitly continuing an unfinished v4 job may record v5 with the same IDs and previous results. V1 through v3 keep their original planning rules until Retranslate. Plain text uses null. |
-| `paragraphs`, `units` | Plain-text records retain their old validation. Markdown stores the stable block and unit IDs and the exact source ranges used to rebuild its plan. Several fragments may share the range of one normalized inline payload. The payload itself is derived. |
+| `markdown_plan_version` | New Markdown documents use `markdown-plan.v6`, which preserves leading combining marks in inline text. Open restores the recorded planning rules and unit IDs for v1 through v6. Continuing an unfinished v4 job may record v5 with the same IDs and previous results. Retranslate rebuilds an older plan under v6. Plain text uses null. |
+| `paragraphs`, `units` | Plain-text records retain their old validation. Markdown stores the stable block and unit IDs and the exact source ranges used to rebuild its plan. Several fragments may share the range of one normalized inline payload. A v6 range can include one adjacent Markdown syntax character when it shares a grapheme with the leading prose. The derived payload excludes that syntax and export restores it. |
 | `reading_anchor` | The shared `paragraph_id`, `side`, `fraction` anchor also accepts optional `section_id` and UTF-16 `offset` for Markdown. The paragraph ID identifies the logical Markdown block. |
 | `translations`, `job_snapshot` | A completed translation references a unit in the active plan. Markdown jobs record the Markdown prompt version. A document containing only copied literals has an empty result list and no job snapshot. |
 

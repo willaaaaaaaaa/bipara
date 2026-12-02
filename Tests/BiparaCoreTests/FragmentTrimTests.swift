@@ -71,4 +71,20 @@ struct FragmentTrimTests {
         try assertPlanIsStorable(plan)
         #expect(!plan.units.isEmpty)
     }
+
+    @Test(arguments: [
+        " \u{0301}a",
+        "a\u{0600} ",
+        String(repeating: "a", count: WorkerContract.maxSentenceUTF8Bytes) + " \u{0301}b",
+        String(repeating: "a", count: WorkerContract.maxSentenceUTF8Bytes - 3) + "\u{0600} b",
+    ])
+    func planningRejectsTrimmingThatWouldSplitAComposedCharacter(_ source: String) {
+        #expect(throws: CoreError.mixedWhitespaceBoundary) {
+            try SourcePlanner.plan(source)
+        }
+    }
+
+    @Test func interiorMixedWhitespaceClustersSurviveTheStoredPlan() throws {
+        try assertPlanIsStorable(try SourcePlanner.plan("a \u{0301}b\u{0600} c"))
+    }
 }

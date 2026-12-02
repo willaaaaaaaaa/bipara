@@ -127,12 +127,87 @@ struct MarkdownRuntimeTests {
         #expect(tab.document.sourceRevision == reopened.sourceRevision)
         #expect(tab.document.units == reopened.units)
         #expect(tab.document.translations.first == reopened.translations.first)
-        #expect(try DocumentCodec.decode(DocumentCodec.encode(tab.document)).markdownPlan?.planVersion == MarkdownPlan.version)
+        #expect(try DocumentCodec.decode(DocumentCodec.encode(tab.document)).markdownPlan?.planVersion == "markdown-plan.v5")
 
         let beforeRetranslate = gateway.dispatchCount
         await app.translate(legacy, retranslate: true)
         #expect(gateway.requests.dropFirst(beforeRetranslate).map(\.promptVersion) == ["translation.markdown.v5"])
-        #expect(gateway.requests.dropFirst(beforeRetranslate).flatMap(\.units).map(\.unitID) == saved.units.map(\.id))
+        let retranslated = app.workspace.tabs[1].document
+        #expect(retranslated.markdownPlan?.planVersion == MarkdownPlan.version)
+        #expect(gateway.requests.dropFirst(beforeRetranslate).flatMap(\.units).map(\.unitID) == retranslated.units.map(\.id))
+        #expect(Set(retranslated.units.map(\.id)).isDisjoint(with: saved.units.map(\.id)))
+    }
+
+    @Test(arguments: ["markdown-plan.v1", "markdown-plan.v4"])
+    func firstJobAfterSameFormatEditUsesTheRetainedPlan(_ version: String) async throws {
+        let gateway = ScriptedGateway()
+        let app = runtime(gateway)
+        let source = "# Setup\n\nRead the guide.\n\n```sh\necho ready\n```"
+        var document = try WorkspaceStore.prepareDocument(source: source, direction: .auto, format: .auto).document
+        let legacy = try #require(try MarkdownPlan.prepare(source, format: .markdown, plannerVersion: version))
+        document.markdownPlan = legacy
+        document.paragraphs = legacy.paragraphs
+        document.units = legacy.units
+        let reopened = try DocumentCodec.decode(DocumentCodec.encode(document))
+        app.workspace.openDocument(reopened, at: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".bipara"))
+        app.workspace.withTab(0) { $0.draftFormat = .markdown }
+        await app.translate(try #require(app.activeSession))
+        let tab = try #require(app.workspace.activeTab)
+        #expect(tab.job.state == .completed)
+        #expect(tab.document.markdownPlan?.planVersion == version)
+        #expect(tab.document.sourceRevision == reopened.sourceRevision)
+        #expect(tab.document.units == reopened.units)
+        #expect(gateway.requests.map(\.promptVersion) == [reopened.translationPromptVersion])
+        let restored = try DocumentCodec.decode(DocumentCodec.encode(tab.document))
+        #expect(restored.jobSnapshot?.translationPromptVersion == reopened.translationPromptVersion)
+    }
+
+    @Test func resumedV5KeepsItsPayloadUntilRetranslate() async throws {
+        let gateway = ScriptedGateway()
+        let app = runtime(gateway)
+        let configuration = try #require(app.settings.record.defaultConfiguration)
+        let marks = "\u{301}\u{302}"
+        let source = "Read first.\n\n" + marks + "Read second."
+        let legacy = try #require(try MarkdownPlan.prepare(source, format: .markdown, plannerVersion: "markdown-plan.v5"))
+        var saved = try WorkspaceStore.prepareDocument(source: source, direction: .enToZh, format: .markdown).document
+        saved.markdownPlan = legacy
+        saved.paragraphs = legacy.paragraphs
+        saved.units = legacy.units
+        saved.resolvedDirection = .enToZh
+        saved.jobSnapshot = JobSnapshot(jobID: UUID(), sourceRevision: saved.sourceRevision, sourceLanguage: .en, targetLanguage: .zh,
+            provider: configuration.provider, model: configuration.modelID, profile: configuration.profile, effort: configuration.effort,
+            translationPromptVersion: WorkerContract.markdownTranslationPromptVersion, alignmentPromptVersion: "alignment.v1",
+            configurationRevision: configuration.revision)
+        saved.translations = [.init(unitID: saved.units[0].id, text: "已完成。", returnedModel: "first-model", completedAt: .distantPast)]
+        let reopened = try DocumentCodec.decode(DocumentCodec.encode(saved))
+        app.workspace.openDocument(reopened, at: URL(fileURLWithPath: "/tmp/\(UUID()).bipara"))
+        let session = try #require(app.activeSession)
+        app.alertHandler = { _, _, _ in 0 }
+
+        await app.translate(session, overrideBinding: configuration.runtimeBinding)
+        let resumed = try #require(app.workspace.activeTab)
+        #expect(resumed.job.state == .completed)
+        #expect(resumed.document.markdownPlan?.planVersion == "markdown-plan.v5")
+        #expect(resumed.document.jobSnapshot == reopened.jobSnapshot)
+        #expect(resumed.document.translations.first == reopened.translations.first)
+        #expect(gateway.requests.flatMap(\.units).map(\.unitID) == [saved.units[1].id])
+        #expect(gateway.requests.flatMap(\.units).map(\.text) == ["Read second."])
+
+        let before = gateway.dispatchCount
+        gateway.replyPrefix = marks + "译"
+        await app.translate(session)
+        let retranslated = try #require(app.workspace.activeTab)
+        #expect(retranslated.job.state == .completed)
+        #expect(retranslated.document.markdownPlan?.planVersion == MarkdownPlan.version)
+        #expect(retranslated.document.sourceRevision == reopened.sourceRevision + 1)
+        #expect(retranslated.document.jobSnapshot?.jobID != reopened.jobSnapshot?.jobID)
+        #expect(gateway.requests.dropFirst(before).map(\.promptVersion) == [WorkerContract.markdownTranslationPromptVersion])
+        #expect(gateway.requests.dropFirst(before).flatMap(\.units).map(\.text) == ["Read first.", marks + "Read second."])
+        let expected = marks + "译2-0\n\n" + marks + "译2-1"
+        #expect(try app.files.exportTranslation(retranslated.document, markdown: true) == expected)
+        let plain = try app.files.exportTranslation(retranslated.document)
+        #expect(plain.hasPrefix(marks + "译2-0"))
+        #expect(plain.hasSuffix(marks + "译2-1"))
     }
 
     @Test func resumeRetainsV4WhenCompletedCodeFragmentsNeedLegacyJoining() async throws {

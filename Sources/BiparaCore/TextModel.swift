@@ -126,6 +126,11 @@ extension String {
         !isEmpty && unicodeScalars.allSatisfy { $0.isContractWhitespace }
     }
 
+    /// Detects CR or LF even when Swift treats CRLF as one Character.
+    public var containsCRorLF: Bool {
+        utf8.contains { $0 == 0x0D || $0 == 0x0A }
+    }
+
     /// True when the string equals its contract-trimmed core: the outer
     /// boundary rule the Python worker enforces on unit and translation
     /// text (`value == value.strip()`).
@@ -194,6 +199,7 @@ public enum ReadingSide: String, Sendable, Codable {
 public enum CoreError: Error, Equatable, Sendable {
     case inputTooLarge(actualBytes: Int, maxBytes: Int)
     case unsupportedInput(String)
+    public static let mixedWhitespaceBoundary = CoreError.unsupportedInput("trimming whitespace would split a composed character")
     case invalidDocument(String)
     case rangeViolation(String)
 }

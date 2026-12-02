@@ -2,6 +2,10 @@
 
 Bipara is experimental. The results below apply to the source and workflows checked. Each published installer has its own compatibility and qualification record. [GitHub Releases](https://github.com/willaaaaaaaaa/bipara/releases)
 
+## Internal reliability checks
+
+On 2026-12-02 (UTC+8), 154 Core tests, 45 worker gateway tests and 154 selected app tests passed on the arm64 working tree based on `35f29a9` with macOS 27.0.1 and Xcode 27.2. Coverage included v1–v6 Markdown planning and recovery, saving a confirmed job before its first result, credential rollback and rotation while queued, filename aliases on case-insensitive APFS, reader projections, cancellation and worker failure. The Swift integration tests used the locally rebuilt worker bundles. The offline Python suite passed 439 tests and skipped the formal-runtime attribution check. The SHA-256 of `git diff -- Sources Tests Worker` against that base was `c17a59480db2ff6165845bc45be30e5ebd2fee698be4e06e1543d74092218416`. Native UI, real-provider, other filesystem and distribution acceptance remain separate.
+
 ## Release candidate v0.2.0
 
 On 2026-11-22 (UTC+8), `script/check.sh` passed on the arm64 tree based on `d96f571` with the 0.2.0 version bump, using macOS 27.0.1 and Xcode 27.2. The run covered 55 tooling tests, 332 Swift tests, and 425 offline Python tests with one skip, plus both worker bundles and the native Debug build. The skipped test is the formal-runtime attribution check covered by the formal CI baseline. The formal-mode offline suite reruns in the protected-tag workflow before draft assets are created. Real-provider, native UI and distribution qualification for this candidate remain pending; see the version's [release notes](https://github.com/willaaaaaaaaa/bipara/releases) for final installer checks and their scope.

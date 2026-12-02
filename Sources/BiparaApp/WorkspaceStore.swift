@@ -36,7 +36,7 @@ public struct TabState: Equatable, Sendable {
     public var saveURL: URL?
     /// Content generation of the last save snapshot.
     public var savedContentGeneration: Int
-    /// Increments with every committed translation batch.
+    /// Increments when the draft, job attribution, or translated rows are committed.
     public var contentGeneration: Int
     public var job: JobModel
     public var elapsed = TranslationElapsed()
@@ -79,8 +79,7 @@ public struct TabState: Equatable, Sendable {
             || draftFormat != document.requestedFormat
     }
 
-    /// Dirty for close/save prompts: unsaved draft edits or unsaved
-    /// translation commits.
+    /// Close and Save include draft edits, confirmed jobs and completed translations.
     public var isDirty: Bool {
         isDraftDirty || contentGeneration != savedContentGeneration
     }
@@ -119,7 +118,21 @@ public enum DocumentTitle {
 /// and gateway dispatch belong to `TranslationCoordinator`.
 @MainActor
 public final class WorkspaceStore: ObservableObject {
-    public struct PreparedDocument: Sendable { let document: BiparaDocument }
+    public struct PreparedDocument: Sendable {
+        let document: BiparaDocument
+
+        @MainActor func applying(to tab: TabState, forceReplan: Bool) -> BiparaDocument {
+            if !forceReplan && WorkspaceStore.preservesRevision(tab, proposed: document) {
+                var retained = tab.document
+                retained.requestedFormat = document.requestedFormat
+                return retained
+            }
+            var updated = document
+            updated.layout = tab.layout
+            if updated.isMarkdown && tab.document.isMarkdown { updated.readingMode = tab.document.readingMode }
+            return updated
+        }
+    }
     public enum PlanningError: Error { case documentTooLarge, staleDraft, revisionExhausted }
     @Published public private(set) var tabs: [TabState] = []
     @Published public private(set) var activeTabIndex: Int?
@@ -229,26 +242,22 @@ public final class WorkspaceStore: ObservableObject {
         let newText = tab.draftText
         let newDirection = tab.draftDirection
         guard tab.isDraftDirty || forceReplan else { return }
-        var document = try prepared?.document ?? Self.prepareDocument(
+        let prepared = try prepared ?? Self.prepareDocument(
             source: newText, direction: newDirection, replacing: tab.document,
             format: tab.draftFormat,
             markdownHint: tab.markdownImportHint && TextIdentity.equal(tab.document.source, newText),
             automaticTitle: tab.automaticTitle
-        ).document
+        )
+        let document = prepared.document
         guard document.documentID == tab.document.documentID, document.sourceRevision == (try Self.nextSourceRevision(tab.document.sourceRevision)),
               TextIdentity.equal(document.source,newText), document.requestedDirection == newDirection,
               document.requestedFormat == tab.draftFormat,
               tab.automaticTitle || document.title == tab.document.title else { throw PlanningError.staleDraft }
-        if !forceReplan && Self.preservesRevision(tab, proposed: document) {
-            tabs[index].document.requestedFormat = document.requestedFormat
-            tabs[index].contentGeneration += 1
-            return
-        }
-        document.layout = tab.layout
-        if document.isMarkdown && tab.document.isMarkdown { document.readingMode = tab.document.readingMode }
-        if !TextIdentity.equal(tab.document.source, document.source) { tabs[index].markdownImportHint = false }
-        tabs[index].document = document
+        let applied = prepared.applying(to: tab, forceReplan: forceReplan)
+        tabs[index].document = applied
         tabs[index].contentGeneration += 1
+        guard applied.sourceRevision != tab.document.sourceRevision else { return }
+        if !TextIdentity.equal(tab.document.source, applied.source) { tabs[index].markdownImportHint = false }
         tabs[index].job = JobModel()
         tabs[index].elapsed = TranslationElapsed()
     }
@@ -265,8 +274,10 @@ public final class WorkspaceStore: ObservableObject {
     public func openDocument(_ document: BiparaDocument, at url: URL) {
         let previous = activeTab?.sessionID
         defer { if previous != activeTab?.sessionID { activeSessionDidChange?(previous) } }
-        let canonical = url.standardizedFileURL.resolvingSymlinksInPath()
-        if let index = tabs.firstIndex(where: { $0.saveURL?.standardizedFileURL.resolvingSymlinksInPath() == canonical }) {
+        let canonical = DocumentFileService.canonicalURL(url)
+        if let index = tabs.firstIndex(where: { tab in
+            tab.saveURL.map { DocumentFileService.sameDestination($0, canonical) } == true
+        }) {
             activeTabIndex = index
             return
         }

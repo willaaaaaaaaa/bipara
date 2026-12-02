@@ -108,13 +108,14 @@ public enum StrictJSON {
                         index += 1
                     } else if byte == quote {
                         let key = try scanString()
-                        guard case .object(var keys) = stack.last ?? .array else {
+                        // Move the key set out of the frame before inserting.
+                        guard case .object(var keys) = stack.popLast() else {
                             throw .malformed
                         }
                         if !keys.insert(key).inserted {
                             throw .duplicateKey
                         }
-                        stack[stack.count - 1] = .object(keys: keys)
+                        stack.append(.object(keys: keys))
                         phase = .colon
                     } else {
                         throw .malformed

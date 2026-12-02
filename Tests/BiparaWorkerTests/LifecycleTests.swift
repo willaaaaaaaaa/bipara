@@ -40,13 +40,15 @@ private struct GatedWorker {
             (ROOT/'overlap').write_text(str(overlap))
         sys.stdin.readline();mark('hello')
         if MODE=='delayedReady':wait('allow-ready')
+        if MODE=='closedInput':os.close(0)
         ready={'v':True if MODE=='boolVersion' else 2,'type':'ready','worker_version':'gate','max_inflight':4,'prompt_versions':['translation.v1','translation.v2','translation.v3','translation.markdown.v1','translation.markdown.v2','translation.markdown.v3','translation.markdown.v4', 'translation.markdown.v5','alignment.v1','single-text.v1']}
         if MODE=='overlong':
             ready['padding']='';ready['padding']='x'*(1048576-len(json.dumps(ready,separators=(',',':'))))
         send(ready)
+        if MODE=='closedInput':time.sleep(5);sys.exit(0)
         lock=threading.Lock();count=0;cancelled=set();workers=[]
         def handle(req,k):
-            if MODE=='gated' or MODE.startswith('rate:'):wait('release_'+str(k))
+            if MODE in ('gated','duplicate') or MODE.startswith('rate:'):wait('release_'+str(k))
             if req['id'] in cancelled:send({'v':2,'type':'cancelled','id':req['id']});return
             if MODE=='poison' and n==1:
                 send({'v':2,'type':'fatal','code':'worker_failed'})
@@ -60,7 +62,10 @@ private struct GatedWorker {
             text='译文'
             if MODE=='invalid':text='';meta.update(provider='glm',requested_model='wrong',prompt_version='wrong',input_tokens=-1)
             data={'translations':[{'unit_id':u['unit_id'],'text':text} for u in req['input']['units']]}
-            with lock:send({'v':2,'type':'result','id':req['id'],'data':data,'meta':meta})
+            result={'v':2,'type':'result','id':req['id'],'data':data,'meta':meta}
+            with lock:
+                send(result)
+                if MODE=='duplicate' and k==1:send(result)
         for line in sys.stdin:
             req=json.loads(line);kind=req['type']
             if kind=='shutdown':
@@ -72,6 +77,8 @@ private struct GatedWorker {
             count+=1;(ROOT/'received').write_text(str(count))
             if MODE.startswith('rate:'):
                 (ROOT/('request_'+str(count))).write_text(req['input']['units'][0]['unit_id'])
+            if MODE.startswith('rate:') or MODE=='delayedReady':
+                (ROOT/('key_'+str(count))).write_text(req['credentials']['api_key'])
             mark('received_'+str(count))
             if MODE=='pending' or MODE=='cooperative':continue
             t=threading.Thread(target=handle,args=(req,count),daemon=True);t.start();workers.append(t)
@@ -92,17 +99,53 @@ struct LifecycleTests {
     let request=PythonModelGatewayTests.t01Request
     let config=PythonModelGatewayTests.configuration()
 
-    @Test func cancelledHandshakeNeverDispatchesAndOtherWaiterSurvives()async throws{
+    @MainActor @Test func cancelledHandshakeNeverDispatchesAndOtherWaiterSurvives()async throws{
         let worker=try GatedWorker("delayedReady");defer{worker.cleanup()};let g=worker.gateway()
-        let cancelled=Task{try await g.translateBatch(request,configuration:config)}
+        var key = "initial-fixture"
+        var cancelledReads = 0
+        let cancelled=Task{
+            try await g.translateBatch(request,configuration:config) {
+                cancelledReads += 1
+                return .init(apiKey: key)
+            }
+        }
         try await worker.wait("hello")
-        let healthy=Task{try await g.translateBatch(request,configuration:config)}
+        let healthy=Task{
+            try await g.translateBatch(request,configuration:config) { .init(apiKey: key) }
+        }
         cancelled.cancel()
         do{_ = try await cancelled.value;Issue.record("cancelled caller succeeded")}catch is CancellationError{}
         #expect(!worker.exists("received_1"))
+        #expect(cancelledReads == 0)
+        key = "rotated-fixture"
         try worker.release("allow-ready");_ = try await healthy.value
         #expect(try worker.text("received")=="1");#expect(try worker.text("launches")=="1")
+        #expect(try worker.text("key_1") == "rotated-fixture")
         await g.shutdown()
+    }
+
+    @MainActor @Test func cancellationDuringCredentialLookupNeverHandsOffAFrame() async throws {
+        let worker = try GatedWorker("gated")
+        defer { worker.cleanup() }
+        let gateway = worker.gateway()
+        var operation: Task<TranslateBatchResult, Error>?
+        operation = Task {
+            try await gateway.translateBatch(request, configuration: config) {
+                operation?.cancel()
+                return .init(apiKey: "cancelled-fixture")
+            }
+        }
+        let cancelled = try #require(operation)
+        await #expect(throws: CancellationError.self) { try await cancelled.value }
+
+        let next = Task { try await gateway.translateBatch(request, configuration: config) }
+        try await worker.wait("received_1")
+        try worker.release("release_1")
+        _ = try await next.value
+        #expect(await gateway.diagnostics().slots == 0)
+        #expect(try worker.text("received") == "1")
+        #expect(!worker.exists("cancel"))
+        await gateway.shutdown()
     }
     @Test func shutdownResolvesStartupWaiters()async throws{
         let w=try GatedWorker("delayedReady");defer{w.cleanup()};let g=w.gateway()
@@ -198,6 +241,33 @@ struct LifecycleTests {
         _ = await translation.value;_ = await ownerless.value
         await g.shutdown()
     }
+    @Test func closedWorkerInputFailsWithoutTerminatingTheCaller() async throws {
+        let worker = try GatedWorker("closedInput")
+        defer { worker.cleanup() }
+        let gateway = worker.gateway()
+        await #expect(throws: GatewayError(code: .workerDied, isLocal: true)) {
+            try await gateway.translateBatch(request, configuration: config)
+        }
+        await gateway.shutdown()
+    }
+
+    @Test func duplicateTerminalPoisonsTheWorkerAfterDeliveringTheFirstResult() async throws {
+        let worker = try GatedWorker("duplicate")
+        defer { worker.cleanup() }
+        let gateway = worker.gateway()
+        let first = Task { try await gateway.translateBatch(request, configuration: config) }
+        try await worker.wait("received_1")
+        let sibling = Task { try await gateway.translateBatch(request, configuration: config) }
+        try await worker.wait("received_2")
+        try worker.release("release_1")
+
+        _ = try await first.value
+        await #expect(throws: GatewayError(code: .workerDied, isLocal: true)) {
+            try await sibling.value
+        }
+        await gateway.shutdown()
+    }
+
     @Test func replacementWaitsForOldProcessReap()async throws{
         let w=try GatedWorker("poison");defer{w.cleanup()};let g=w.gateway()
         do{_ = try await g.translateBatch(request,configuration:config);Issue.record("expected worker failure")}catch let e as GatewayError{#expect(e.code == .workerDied)}
@@ -205,7 +275,7 @@ struct LifecycleTests {
         #expect(try w.text("overlap")=="False");await g.shutdown()
     }
 
-    @Test func glmCooldownLetsOtherRoutesRunAndSerializesSameRouteWithReplayFirst() async throws {
+    @MainActor @Test func glmCooldownLetsOtherRoutesRunAndSerializesSameRouteWithReplayFirst() async throws {
         let worker = try GatedWorker("rate:1302:1200")
         defer { worker.cleanup() }
         let gateway = worker.gateway()
@@ -235,11 +305,20 @@ struct LifecycleTests {
 
         let unsent = batch(owner: secondOwner)
         let sameRoute = launch(unsent, glm)
-        try await WorkerDoubles.waitUntil { await gateway.diagnostics().waiting == 1 }
+        try await WorkerDoubles.waitUntil { @Sendable in await gateway.diagnostics().waiting == 1 }
         var replay = failed
         replay.rateLimitReplayDeadline = ContinuousClock.now + .seconds(3)
-        let recovery = launch(replay, glm)
-        try await WorkerDoubles.waitUntil { await gateway.diagnostics().waiting == 2 }
+        var replayKey = "initial-fixture"
+        var replayCredentialReads = 0
+        let recovery = Task {
+            try await gateway.translateBatch(replay, configuration: glm) {
+                replayCredentialReads += 1
+                return .init(apiKey: replayKey)
+            }
+        }
+        try await WorkerDoubles.waitUntil { @Sendable in await gateway.diagnostics().waiting == 2 }
+        #expect(replayCredentialReads == 0)
+        replayKey = "rotated-fixture"
         var alternate = glm
         alternate.configurationID = UUID()
         let otherConfiguration = batch(owner: UUID())
@@ -256,6 +335,7 @@ struct LifecycleTests {
         try await worker.wait("received_5")
         #expect(ContinuousClock.now >= beforeLimit + .milliseconds(1200))
         #expect(try worker.text("request_5") == failed.units[0].unitID.uuidString.lowercased())
+        #expect(try worker.text("key_5") == "rotated-fixture")
         #expect(await gateway.diagnostics().slots == 1)
         #expect(!worker.exists("received_6"))
         try worker.release("release_5")
@@ -264,6 +344,33 @@ struct LifecycleTests {
         try worker.release("release_6")
         _ = try await recovery.value
         _ = try await sameRoute.value
+        await gateway.shutdown()
+    }
+
+    @Test func glmReplayExpiresWhileAnEarlierSameRouteCallStillOccupiesTheSlot() async throws {
+        let worker = try GatedWorker("rate:1302:1")
+        defer { worker.cleanup() }
+        let gateway = worker.gateway()
+        let glm = ModelConfiguration(provider: "glm", model: "glm-5.3-flash", profile: "glm-json-v2",
+                                     baseURL: WorkerContract.glmStandardBaseURL, effort: .low, apiKey: "test")
+        let initial = Task { try await gateway.translateBatch(request, configuration: glm) }
+        try await worker.wait("received_1")
+        let sibling = Task { try await gateway.translateBatch(request, configuration: glm) }
+        try await worker.wait("received_2")
+        try worker.release("release_1")
+        await #expect(throws: GatewayError.self) { try await initial.value }
+
+        var retry = request
+        retry.rateLimitReplayDeadline = ContinuousClock.now + .milliseconds(300)
+        await #expect(throws: GatewayError(code: .rateLimited, retryAfterMS: 1, isLocal: true,
+                                          httpStatus: 429, providerCode: "1302")) {
+            try await gateway.translateBatch(retry, configuration: glm)
+        }
+        #expect(await gateway.diagnostics().slots == 1)
+        #expect(await gateway.diagnostics().waiting == 0)
+        try worker.release("release_2")
+        _ = try await sibling.value
+        #expect(!worker.exists("received_3"))
         await gateway.shutdown()
     }
 

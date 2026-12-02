@@ -201,6 +201,35 @@ async def start_server(worker: PipeWorker, operation) -> asyncio.Task:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("returned_model", ["x" * (1 << 20), "\ud800"], ids=["oversize", "unpaired-surrogate"])
+async def test_unencodable_result_still_delivers_one_terminal_without_affecting_siblings(returned_model):
+    worker = PipeWorker()
+
+    async def operation(request):
+        meta = meta_for(request.id)
+        if request.id == A_ID:
+            meta["returned_model"] = returned_model
+        return {"translations": [{"unit_id": UNIT_ID, "text": "你好。"}]}, meta
+
+    server = await start_server(worker, operation)
+    try:
+        worker.send(HELLO)
+        assert (await worker.recv())["type"] == "ready"
+        worker.send(translate_request(A_ID), translate_request(B_ID))
+        assert await worker.recv_terminal(A_ID) == {
+            "v": 2, "type": "error", "id": A_ID, "code": "invalid_output", "retry_after_ms": None,
+        }
+        assert (await worker.recv_terminal(B_ID))["type"] == "result"
+        worker.send(SHUTDOWN)
+        assert (await worker.recv())["type"] == "stopped"
+        assert await reap(server) == 0
+        await worker.expect_silence()
+    finally:
+        worker.dispose()
+        await reap(server)
+
+
+@pytest.mark.asyncio
 async def test_cancelled_terminal_waits_for_async_cleanup():
     """S4: the cancelled terminal is emitted only after the operation's
     asynchronous cancellation cleanup fully drains, and a replacement

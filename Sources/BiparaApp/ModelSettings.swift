@@ -129,10 +129,8 @@ public struct RuntimeModelBinding: Equatable, Sendable {
 }
 
 /// An optional envelope stored only in Keychain; old plain keys remain readable.
-struct ModelCredentials: Codable {
-    var apiKey: String
-    var headers: [String: String]
-    private static let prefix = "bipara-credentials-v1:"
+extension ModelCredentials {
+    private static var prefix: String { "bipara-credentials-v1:" }
 
     static func decode(_ value: String) throws -> Self {
         guard value.hasPrefix(prefix) else { return Self(apiKey: value, headers: [:]) }

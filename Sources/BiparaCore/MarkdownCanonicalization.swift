@@ -61,7 +61,7 @@ extension MarkdownInline {
                       let outer = openers.first, let inner = openers.last, inner.punctuationEnd < trailing else { continue }
                 let spelling = String(chars[outer.range.lowerBound..<index])
                 if original.contains(spelling) {
-                    if originalProse == nil { originalProse = (try? MarkdownInline(original, references: references))?.prose ?? original }
+                    if originalProse == nil { originalProse = (try? MarkdownInline(original, references: references, prefix: prefix))?.prose ?? original }
                     if originalProse?.contains(spelling) == true { continue }
                 }
                 let canonical = needsStars ? "*" : String(marker)
@@ -93,7 +93,7 @@ extension MarkdownInline {
             cursor = range.upperBound
         }
         candidate += String(chars[cursor...])
-        guard let repaired = try? MarkdownInline(candidate, references: references),
+        guard let repaired = try? MarkdownInline(candidate, references: references, prefix: prefix),
               repaired.visible.utf8.count < visible.utf8.count,
               TextIdentity.equal(repaired.visible.filter { $0 != "*" && $0 != "_" }, visible.filter { $0 != "*" && $0 != "_" }),
               repaired.protectedSignature.elementsEqual(protectedSignature, by: TextIdentity.equal) else { return text }
@@ -110,12 +110,12 @@ extension MarkdownPlan {
         }
         if case .tableCell = block.kind {
             guard text.contains("|") else { return text }
-            let inline = try? MarkdownInline(text, references: references)
+            let parsed = try? inline(text)
             var result = ""
             var escaped = false
             var offset = 0
             for character in text {
-                if character == "|", !escaped, inline?.protects(offset) == false { result += "\\" }
+                if character == "|", !escaped, parsed?.protects(offset) == false { result += "\\" }
                 result.append(character)
                 escaped = character == "\\" && !escaped
                 offset += character.utf16.count
@@ -142,7 +142,7 @@ extension MarkdownPlan {
             if first, let marker = block.marker, !["☑", "☐"].contains(marker),
                body.range(of: #"^\[[ xX]\](?:[ \t]|$)"#, options: .regularExpression) != nil,
                let edit = block.edit, let at = source.utf16Index(at: edit.location),
-               source[..<at].suffix(16).range(of: #"(?:[-+*]|[0-9]{1,9}[.)])[ \t]+$"#, options: .regularExpression) != nil {
+               (source[..<at].suffix(16) + block.leadingSyntax).range(of: #"(?:[-+*]|[0-9]{1,9}[.)])[ \t]+$"#, options: .regularExpression) != nil {
                 return String(line[..<body.startIndex]) + "\\" + body
             }
             guard let match = body.range(of: #"^(?:[0-9]{1,9}[.)](?=[ \t]|$)|[#>+*=_~\-]|\[)"#, options: .regularExpression) else { return line }

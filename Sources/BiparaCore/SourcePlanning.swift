@@ -88,7 +88,7 @@ public enum SourcePlanner {
                 throw CoreError.rangeViolation("paragraph range failed to resolve")
             }
             guard !content.isWhitespaceOnly else { continue }
-            let planned = try planUnits(in: content, paragraphOffset: paragraph.sourceRange.location, paragraph: paragraph, source: source)
+            let planned = try planUnits(in: content, paragraphOffset: paragraph.sourceRange.location, paragraph: paragraph)
             plannedParagraphs[index].unitIDs = planned.map(\.id)
             units.append(contentsOf: planned)
         }
@@ -178,7 +178,7 @@ public enum SourcePlanner {
     /// tokenizer candidates (e.g. U+2028/U+2029 runs) are gaps, not units:
     /// they attach to neighboring units so every stored unit carries
     /// nonempty trimmed text.
-    static func planUnits(in content: String, paragraphOffset: Int, paragraph: PlannedParagraph, source: String) throws -> [PlannedUnit] {
+    static func planUnits(in content: String, paragraphOffset: Int, paragraph: PlannedParagraph) throws -> [PlannedUnit] {
         let candidates = sentenceCandidates(in: content).filter { range in
             guard let text = content.substring(utf16: range) else { return false }
             return !(text.isEmpty || text.isWhitespaceOnly)
@@ -191,14 +191,13 @@ public enum SourcePlanner {
                 throw CoreError.rangeViolation("unit range failed to resolve")
             }
             let (leading, core, _) = unitSource.trimmingWhitespaceSplit()
-            let innerLocation = full.location + leading.utf16.count
-            let innerLength = core.utf16.count
-            let inner = TextRange(location: innerLocation, length: innerLength)
+            let trimmed = TextRange(location: leading.utf16.count, length: core.utf16.count)
+            guard unitSource.hasValidRange(trimmed) else { throw CoreError.mixedWhitespaceBoundary }
             let unit = PlannedUnit(
                 id: UUID(),
                 paragraphID: paragraph.id,
                 sourceRange: full.offset(by: paragraphOffset)!,
-                textRange: inner.offset(by: paragraphOffset)!,
+                textRange: trimmed.offset(by: full.location + paragraphOffset)!,
                 kind: .sentence
             )
             if TextIdentity.utf8Length(core) > WorkerContract.maxSentenceUTF8Bytes {
@@ -284,6 +283,8 @@ public enum SourcePlanner {
             var utf16: Int
             var utf8: Int
             var whitespace: Bool
+            var leadingWhitespace: Bool
+            var trailingWhitespace: Bool
             var breakable: Bool
         }
         var clusters: [Cluster] = []
@@ -293,12 +294,14 @@ public enum SourcePlanner {
             if size > limit {
                 throw CoreError.unsupportedInput("a single composed character exceeds the unit byte bound")
             }
-            let whitespace = Array(cluster.unicodeScalars).allSatisfy { $0.isContractWhitespace }
+            let scalars = cluster.unicodeScalars
             clusters.append(Cluster(
                 offset: clusterOffset,
                 utf16: cluster.utf16.count,
                 utf8: size,
-                whitespace: whitespace,
+                whitespace: scalars.allSatisfy { $0.isContractWhitespace },
+                leadingWhitespace: scalars.first?.isContractWhitespace == true,
+                trailingWhitespace: scalars.last?.isContractWhitespace == true,
                 breakable: isClauseBoundary(cluster)
             ))
             clusterOffset += cluster.utf16.count
@@ -333,6 +336,9 @@ public enum SourcePlanner {
             }
             guard let textEndIndex = (textStartIndex...boundaryIndex).last(where: { !clusters[$0].whitespace }) else {
                 throw CoreError.rangeViolation("split produced an empty text piece")
+            }
+            guard !clusters[textStartIndex].leadingWhitespace, !clusters[textEndIndex].trailingWhitespace else {
+                throw CoreError.mixedWhitespaceBoundary
             }
             pieces.append((
                 textStart: clusters[textStartIndex].offset,

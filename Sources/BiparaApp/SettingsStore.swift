@@ -264,12 +264,8 @@ public final class SettingsStore: ObservableObject {
         guard id != previous.defaultModelConfigurationID else { return }
         var updated = previous
         updated.defaultModelConfigurationID = id
-        let encoded = try JSONEncoder().encode(updated)
-        defaults.set(encoded, forKey: Self.defaultsKey)
-        guard defaults.data(forKey: Self.defaultsKey) == encoded else {
-            persist(previous)
-            throw SettingsError.invalidField("Active Model")
-        }
+        try requireWritablePreferences()
+        try persist(try JSONEncoder().encode(updated))
         if draft.configuration(id: id) == nil {
             // The toolbar picked an entry the draft no longer contains (a
             // staged deletion): the draft's active field is unset so Save
@@ -375,34 +371,38 @@ public final class SettingsStore: ObservableObject {
                 changes[configuration.id] = .delete
             }
         }
-        if !changes.isEmpty {
-            guard let keychain else { throw SettingsError.keychainFailure(underlying: "unavailable") }
-            let ordered = changes.keys.sorted { $0.uuidString < $1.uuidString }
-            var attempted: [(UUID, String?)] = []
-            do {
-                for id in ordered {
-                    // Capture the previous value immediately before each
-                    // write so compensation restores exactly what was
-                    // replaced (absent stays absent).
-                    attempted.append((id, try keychain.credential(configurationID: id)))
-                    switch changes[id]! {
-                    case .set(let value): try keychain.setKey(value, configurationID: id)
-                    case .delete: try keychain.deleteKey(configurationID: id)
+        try requireWritablePreferences()
+        let encoded = try JSONEncoder().encode(draft)
+        var attempted: [(UUID, String?)] = []
+        do {
+            if !changes.isEmpty {
+                guard let keychain else { throw SettingsError.keychainFailure(underlying: "unavailable") }
+                for id in changes.keys.sorted(by: { $0.uuidString < $1.uuidString }) {
+                    do {
+                        attempted.append((id, try keychain.credential(configurationID: id)))
+                        switch changes[id]! {
+                        case .set(let value): try keychain.setKey(value, configurationID: id)
+                        case .delete: try keychain.deleteKey(configurationID: id)
+                        }
+                    } catch {
+                        throw SettingsError.keychainFailure(underlying: "credential write failed")
                     }
                 }
-            } catch {
-                var compensationFailed = false
+            }
+            try persist(encoded)
+        } catch {
+            if let keychain {
+                var restored = true
                 for (id, previous) in attempted.reversed() {
                     do {
                         if let previous { try keychain.setKey(previous, configurationID: id) }
                         else { try keychain.deleteKey(configurationID: id) }
-                    } catch { compensationFailed = true }
+                    } catch { restored = false }
                 }
-                if compensationFailed { throw SettingsError.compensationFailed }
-                throw SettingsError.keychainFailure(underlying: "credential write failed")
+                if !restored { throw SettingsError.compensationFailed }
             }
+            throw error
         }
-        persist(draft)
         record = draft
         hasDraftModelSelection = false
         keyDrafts = [:]
@@ -444,9 +444,23 @@ public final class SettingsStore: ObservableObject {
         record.configuration(id: id)
     }
 
-    private func persist(_ record: PreferencesRecord) {
-        if let data = try? JSONEncoder().encode(record) {
-            defaults.set(data, forKey: Self.defaultsKey)
+    private func requireWritablePreferences() throws {
+        let key = Self.defaultsKey
+        // A managed or launch-argument override masks writes to the app domain.
+        guard !defaults.objectIsForced(forKey: key),
+              defaults.volatileDomain(forName: UserDefaults.argumentDomain)[key] == nil else {
+            throw SettingsError.preferencesWriteFailed
+        }
+    }
+
+    private func persist(_ encoded: Data) throws {
+        let key = Self.defaultsKey
+        let previous = defaults.data(forKey: key)
+        defaults.set(encoded, forKey: key)
+        guard defaults.data(forKey: key) == encoded else {
+            if let previous { defaults.set(previous, forKey: key) }
+            else { defaults.removeObject(forKey: key) }
+            throw SettingsError.preferencesWriteFailed
         }
     }
 
@@ -467,14 +481,14 @@ public final class SettingsStore: ObservableObject {
             let modelID = configuration.modelID
             guard !modelID.isEmpty,
                   modelID == modelID.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !modelID.contains("\n"), !modelID.contains("\r"),
+                  !modelID.containsCRorLF,
                   modelID.utf8.count <= 256 else {
                 throw SettingsError.invalidField("model id")
             }
             if let displayName = configuration.displayName {
                 let trimmed = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard trimmed == displayName || trimmed.isEmpty || displayName.isEmpty,
-                      !displayName.contains("\n"), !displayName.contains("\r"),
+                      !displayName.containsCRorLF,
                       displayName.unicodeScalars.count <= 128 else {
                     throw SettingsError.invalidField("display name")
                 }
@@ -701,6 +715,7 @@ public final class SettingsStore: ObservableObject {
         case duplicateNameEffort
         case keychainFailure(underlying: String)
         case compensationFailed
+        case preferencesWriteFailed
         case missingCredential
         case configurationUnavailable
     }

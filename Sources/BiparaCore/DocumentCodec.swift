@@ -93,6 +93,11 @@ public struct BiparaDocument: Equatable, Sendable {
     var markdownPlanVersion: String?
     var unsupportedMarkdownFile: Data?
 
+    public mutating func recordJob(_ snapshot: JobSnapshot) {
+        jobSnapshot = snapshot
+        resolvedDirection = snapshot.sourceLanguage == .en ? .enToZh : .zhToEn
+    }
+
     public init(
         documentID: UUID, title: String, source: String, sourceRevision: Int,
         requestedDirection: Direction, resolvedDirection: Direction?,
@@ -258,7 +263,7 @@ public enum DocumentCodec {
         // Title: nonempty, single line, bounded by Unicode characters.
         if document.title.isEmpty
             || document.title.unicodeScalars.count > maxTitleCharacters
-            || document.title.contains("\n") || document.title.contains("\r") {
+            || document.title.containsCRorLF {
             throw CoreError.invalidDocument("invalid title")
         }
         if TextIdentity.utf8Length(document.source) > WorkerContract.maxSourceUTF8Bytes {
@@ -328,7 +333,7 @@ public enum DocumentCodec {
             // and within the per-string byte bound.
             if text.isEmpty
                 || !text.isContractTrimmed
-                || (!document.isMarkdown && (text.contains("\n") || text.contains("\r")))
+                || (!document.isMarkdown && text.containsCRorLF)
                 || TextIdentity.utf8Length(text) > (document.isMarkdown ? WorkerContract.maxMarkdownTranslationBytes : WorkerContract.maxTranslationBytes) {
                 throw CoreError.invalidDocument("translation text violates model-output bounds")
             }
@@ -445,9 +450,8 @@ public enum DocumentCodec {
             guard unit.sourceRange.length >= 1, unit.textRange.length >= 1 else {
                 throw CoreError.invalidDocument("zero-length unit")
             }
-            guard let unitSource = document.source.substring(utf16: unit.sourceRange),
-                  let text = document.source.substring(utf16: unit.textRange) else {
-                throw CoreError.invalidDocument("unit text range unresolved")
+            guard let unitSource = document.source.substring(utf16: unit.sourceRange) else {
+                throw CoreError.invalidDocument("unit source range unresolved")
             }
             // The inner range must be the exact contract-trimmed core of
             // the full unit range: excluded content may only be boundary
@@ -459,9 +463,6 @@ public enum DocumentCodec {
             )
             guard unit.textRange == expectedInner else {
                 throw CoreError.invalidDocument("text range is not the trimmed core of the unit")
-            }
-            if text.contains("\n") || text.contains("\r") {
-                throw CoreError.invalidDocument("unit text contains a line break")
             }
             guard let end = unit.sourceRange.end, end > previousUnitEnd else {
                 throw CoreError.invalidDocument("units are not in source order")
@@ -483,6 +484,9 @@ public enum DocumentCodec {
             }
             guard let content = document.source.substring(utf16: paragraph.sourceRange) else {
                 throw CoreError.invalidDocument("paragraph content unresolved")
+            }
+            guard !content.containsCRorLF else {
+                throw CoreError.invalidDocument("paragraph content contains a line break")
             }
             if content.isEmpty || content.isWhitespaceOnly {
                 guard paragraph.unitIDs.isEmpty else {

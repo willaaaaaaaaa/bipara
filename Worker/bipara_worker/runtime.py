@@ -109,7 +109,7 @@ class _FramePump:
 
     def __init__(self, fileno: int) -> None:
         self._fileno = fileno
-        self._queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        self._queue: asyncio.Queue[bytes] = asyncio.Queue()
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="bipara-writer")
         self._task: asyncio.Task[None] | None = None
 
@@ -117,17 +117,16 @@ class _FramePump:
         self._task = asyncio.get_running_loop().create_task(self._run())
 
     def emit(self, envelope: dict[str, Any]) -> None:
-        self._queue.put_nowait(envelope)
+        self._queue.put_nowait(encode_frame(envelope))
 
     async def _run(self) -> None:
         loop = asyncio.get_running_loop()
         while True:
-            envelope = await self._queue.get()
+            data = await self._queue.get()
             try:
-                data = encode_frame(envelope)
                 await loop.run_in_executor(self._executor, self._write_all, data)
-            except Exception:
-                # The parent is gone or the pipe is unwritable; stop writing.
+            except OSError:
+                # The parent is gone or the pipe is unwritable.
                 pass
             finally:
                 self._queue.task_done()
@@ -254,8 +253,18 @@ async def serve(
     def emit_terminal(request_id: str, envelope: dict[str, Any]) -> None:
         if request_id in terminal_emitted:
             return
+        try:
+            pump.emit(envelope)
+        except (TypeError, ValueError, RecursionError):
+            # An unencodable result must still release the parent's slot.
+            pump.emit({
+                "v": protocol.PROTOCOL_VERSION,
+                "type": "error",
+                "id": request_id,
+                "code": "invalid_output",
+                "retry_after_ms": None,
+            })
         terminal_emitted.add(request_id)
-        pump.emit(envelope)
 
     def emit_error(
         request_id: str, code: str, retry_after_ms: int | None, error: WorkerError | None = None
