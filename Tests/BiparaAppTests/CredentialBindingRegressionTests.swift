@@ -17,6 +17,69 @@ struct CredentialBindingRegressionTests {
         return defaults
     }
 
+    @Test func failedPreferencesWriteRestoresCredentialsAndKeepsDraftForRetry() throws {
+        final class RefusingDefaults: UserDefaults {
+            var refuseWrite = false
+
+            override func set(_ value: Any?, forKey key: String) {
+                if !refuseWrite { super.set(value, forKey: key) }
+            }
+        }
+
+        let defaults = try #require(RefusingDefaults(suiteName: "test.\(UUID())"))
+        let keys = FaultCredentials()
+        let original = SavedResponsesFixture.record()
+        let config = try #require(original.defaultConfiguration)
+        let originalData = try JSONEncoder().encode(original)
+        defaults.set(originalData, forKey: SettingsStore.defaultsKey)
+        try keys.setKey("old-fixture", configurationID: config.id)
+        let store = SettingsStore(defaults: defaults, keychain: keys)
+        store.updateDraft { $0.appearance = .dark }
+        store.setKeyDraft(.set("replacement-fixture"), configurationID: config.id)
+
+        defaults.refuseWrite = true
+        #expect(throws: SettingsStore.SettingsError.self) { try store.saveDraft() }
+        #expect(store.record == original && store.hasDraftChanges)
+        #expect(defaults.data(forKey: SettingsStore.defaultsKey) == originalData)
+        #expect(try keys.credential(configurationID: config.id) == "old-fixture")
+
+        defaults.refuseWrite = false
+        try store.saveDraft()
+        #expect(!store.hasDraftChanges && store.record.appearance == .dark)
+        #expect(try keys.credential(configurationID: config.id) == "replacement-fixture")
+        #expect(SettingsStore(defaults: defaults, keychain: keys).record == store.record)
+    }
+
+    @Test func maskedPreferencesKeepTheUnderlyingEndpointAndCredentialTogether() throws {
+        let suite = "test.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let saved = SavedResponsesFixture.record()
+        let savedData = try JSONEncoder().encode(saved)
+        defaults.set(savedData, forKey: SettingsStore.defaultsKey)
+        var override = saved
+        override.appearance = .dark
+        let originalArguments = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        var arguments = originalArguments
+        arguments[SettingsStore.defaultsKey] = try JSONEncoder().encode(override)
+        defaults.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
+        defer {
+            defaults.setVolatileDomain(originalArguments, forName: UserDefaults.argumentDomain)
+            defaults.removePersistentDomain(forName: suite)
+        }
+
+        let keys = FaultCredentials()
+        let config = try #require(saved.defaultConfiguration)
+        try keys.setKey("original-fixture", configurationID: config.id)
+        let store = SettingsStore(defaults: defaults, keychain: keys)
+        #expect(store.record == override)
+        store.updateDraft { $0.modelConfigurations[0].baseURL = "https://replacement.example/v1/" }
+        store.setKeyDraft(.set("replacement-fixture"), configurationID: config.id)
+        #expect(throws: SettingsStore.SettingsError.preferencesWriteFailed) { try store.saveDraft() }
+        #expect(defaults.persistentDomain(forName: suite)?[SettingsStore.defaultsKey] as? Data == savedData)
+        #expect(try keys.credential(configurationID: config.id) == "original-fixture")
+        #expect(store.record == override && store.hasDraftChanges)
+    }
+
     private func installLegacyV1(_ defaults: UserDefaults, defaultProvider: String = "openai") {
         let legacy: [String: Any] = [
             "schemaVersion": 1,
@@ -454,8 +517,10 @@ struct CredentialBindingRegressionTests {
 
         // First use: the user cancels — no dispatch, nothing recorded.
         answers = [1]
+        let initial = app.workspace.tabs[0].document
         await app.translate(session)
         #expect(gateway.dispatchCount == 0)
+        #expect(app.workspace.tabs[0].document == initial)
         #expect(captured.count == 1 && captured[0].0.contains("api.openai.com"))
         #expect(!defs.bool(forKey: "dev.bipara.disclosure.openai|https://api.openai.com"))
 

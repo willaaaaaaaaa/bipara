@@ -54,24 +54,12 @@ struct RenderedTextIndex {
                     }
                     continue
                 }
-                var chunks: [[MarkdownReadingBlock]] = []
-                for block in group.source {
-                    if case .tableCell(let cell) = block.kind,
-                       let previous = chunks.last?.last, case .tableCell(let prior) = previous.kind,
-                       cell.tableID == prior.tableID {
-                        chunks[chunks.count - 1].append(block)
-                    } else { chunks.append([block]) }
-                }
-                let sourceIDs = Set(group.source.map(\.id))
-                let matches = group.translation.allSatisfy { sourceIDs.contains($0.id) }
-                if layout != .sideBySide || !matches { chunks = [group.source] }
                 let starts = markdownGroups.map(\.count)
-                for chunk in chunks {
-                    let ids = Set(chunk.map(\.id))
-                    let translated = layout == .sideBySide && matches ? group.translation.filter { ids.contains($0.id) } : group.translation
-                    append(chunk, groupID: group.id, side: .source, column: 0,
+                let chunks = layout == .sideBySide ? Self.alignedChunks(in: group) : [(group.source, group.translation)]
+                for (source, translation) in chunks {
+                    append(source, groupID: group.id, side: .source, column: 0,
                            sourceMode: markdown.isSourceMode, stackedTables: stackedTables, columnLabel: columnLabel)
-                    append(translated, groupID: group.id, side: .translation, column: layout == .sideBySide ? 1 : 0,
+                    append(translation, groupID: group.id, side: .translation, column: layout == .sideBySide ? 1 : 0,
                            sourceMode: markdown.isSourceMode, stackedTables: stackedTables, columnLabel: columnLabel)
                 }
                 if layout == .sideBySide {
@@ -138,6 +126,30 @@ struct RenderedTextIndex {
                 }
             } else { strings[0] += "\n" }
         }
+    }
+
+    private static func alignedChunks(in group: MarkdownReadingGroup) -> [([MarkdownReadingBlock], [MarkdownReadingBlock])] {
+        var sources: [[MarkdownReadingBlock]] = []
+        var chunksByBlock: [UUID: [Int]] = [:]
+        for block in group.source {
+            if case .tableCell(let cell) = block.kind,
+               let previous = sources.last?.last, case .tableCell(let prior) = previous.kind,
+               cell.tableID == prior.tableID {
+                sources[sources.count - 1].append(block)
+            } else {
+                sources.append([block])
+            }
+            let chunk = sources.count - 1
+            if chunksByBlock[block.id]?.last != chunk {
+                chunksByBlock[block.id, default: []].append(chunk)
+            }
+        }
+        var translations = Array(repeating: [MarkdownReadingBlock](), count: sources.count)
+        for block in group.translation {
+            guard let chunks = chunksByBlock[block.id] else { return [(group.source, group.translation)] }
+            for chunk in chunks { translations[chunk].append(block) }
+        }
+        return Array(zip(sources, translations))
     }
 
     func targetAnchor(nearest anchor: ReadingAnchor, in document: BiparaDocument) -> ReadingAnchor? {

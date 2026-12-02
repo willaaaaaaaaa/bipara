@@ -228,6 +228,28 @@ struct MarkdownNativeReaderTests {
         #expect(fallback.strings[1].contains("Saved translation"))
     }
 
+    @Test func alignedChunksPreserveTableGroupingAndEmptyTargetBlocks() throws {
+        let document = try WorkspaceStore.prepareDocument(source: "Fixture.", direction: .enToZh).document
+        let heading = MarkdownReadingBlock(id: UUID(), kind: .heading(level: 1), runs: [.init("Heading")])
+        let pending = MarkdownReadingBlock(id: UUID(), runs: [.init("Pending")])
+        let tableID = UUID()
+        let cells = (0..<2).map { column in
+            MarkdownReadingBlock(id: UUID(),
+                kind: .tableCell(.init(tableID: tableID, row: 0, column: column, columnCount: 2)),
+                runs: [.init("Cell \(column)")])
+        }
+        let source = [heading, pending] + cells
+        let translation = cells + [heading]
+        let index = RenderedTextIndex(document: document, layout: .sideBySide,
+            markdown: .init(groups: [.init(id: heading.id, source: source, translation: translation)]))
+
+        #expect(index.markdownAlignmentGroups[0].count == 3)
+        #expect(index.markdownAlignmentGroups[1].count == 3)
+        #expect(index.markdownAlignmentGroups[1][1].span.range.length == 0)
+        #expect(index.markdownBlocks[0].map(\.block.id) == source.map(\.id))
+        #expect(index.markdownBlocks[1].map(\.block.id) == ([heading] + cells).map(\.id))
+    }
+
     @Test(arguments: [false, true])
     func longBilingualSectionsAlignBlocksAndScrollTogether(sourceMode: Bool) throws {
         let workspace = WorkspaceStore()

@@ -3,18 +3,18 @@ import Markdown
 
 /// Keep the serialized block equivalent to the reader's independently attributed units.
 enum MarkdownFragmentJoin {
-    static func payload(_ pieces: [String], separator: String, references: MarkdownReferences, tableCell: Bool) -> String? {
-        guard let parsed = try? pieces.map({ try MarkdownInline($0, references: references) }) else { return nil }
+    static func payload(_ pieces: [String], separator: String, references: MarkdownReferences, tableCell: Bool, prefix: MarkdownInline.Prefix) -> String? {
+        guard let parsed = try? pieces.map({ try MarkdownInline($0, references: references, prefix: prefix) }) else { return nil }
         let expected = Representation(parsed, separator: separator)
         var cell: Representation?
         if tableCell && pieces.contains(where: { $0.contains("|") }) {
-            guard let inlines = try? pieces.map({ try MarkdownInline($0, references: references, tableCell: true) }) else { return nil }
+            guard let inlines = try? pieces.map({ try MarkdownInline($0, references: references, tableCell: true, prefix: prefix) }) else { return nil }
             cell = Representation(inlines, separator: separator)
         }
         func matches(_ payload: String) -> Bool {
-            guard let joined = try? MarkdownInline(payload, references: references), expected.matches(joined) else { return false }
+            guard let joined = try? MarkdownInline(payload, references: references, prefix: prefix), expected.matches(joined) else { return false }
             if let cell {
-                guard let joinedCell = try? MarkdownInline(payload, references: references, tableCell: true) else { return false }
+                guard let joinedCell = try? MarkdownInline(payload, references: references, tableCell: true, prefix: prefix) else { return false }
                 return cell.matches(joinedCell)
             }
             return true
@@ -105,15 +105,16 @@ enum MarkdownFragmentJoin {
         guard let paragraph = inline.paragraph else { return raw }
         let spelling = inline.source.text as NSString
         var result = ""
-        var cursor = 2 // MarkdownInline prepends "x " to keep every fragment in a paragraph.
+        let prefixLength = MarkdownInline.Prefix.length
+        var cursor = prefixLength
         for node in paragraph.children {
             guard let text = node as? Markdown.Text, let range = inline.source.range(text.range), let end = range.end else { continue }
-            let start = max(2, range.location)
+            let start = max(prefixLength, range.location)
             guard start < end else { continue }
             guard start >= cursor else { return raw }
             result += spelling.substring(with: NSRange(location: cursor, length: start - cursor))
-            let visible = range.location == 0 ? String(text.string.dropFirst(2)) : text.string
-            result += escapeLiteral(visible, afterMarkup: afterMarkup && start == 2, beforeMarkup: beforeMarkup && end == spelling.length)
+            let visible = range.location == 0 ? inline.prefix.removing(from: text.string) : text.string
+            result += escapeLiteral(visible, afterMarkup: afterMarkup && start == prefixLength, beforeMarkup: beforeMarkup && end == spelling.length)
             cursor = end
         }
         return result + spelling.substring(from: cursor)

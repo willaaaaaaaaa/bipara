@@ -208,6 +208,42 @@ struct DocumentCodecTests {
         }
     }
 
+    @Test(arguments: ["\r", "\n", "\r\n"])
+    func lineBreaksMustBeOutsidePlainParagraphContent(_ separator: String) throws {
+        var document = try makeDocument(source: "left\(separator)right")
+        #expect(try DocumentCodec.decode(DocumentCodec.encode(document)) == document)
+
+        let range = TextRange(location: 0, length: document.source.utf16.count)
+        let paragraphID = document.paragraphs[0].id
+        let unitID = document.units[0].id
+        document.paragraphs = [.init(id: paragraphID, sourceRange: range,
+            separatorRange: .init(location: range.length, length: 0), unitIDs: [unitID])]
+        document.units = [.init(id: unitID, paragraphID: paragraphID, sourceRange: range, textRange: range, kind: .sentence)]
+        document.translations = Array(document.translations.prefix(1))
+        #expect(throws: CoreError.self) { try DocumentCodec.decode(DocumentCodec.encode(document)) }
+    }
+
+    @Test func aPlainParagraphCannotHideALineBreakInBoundaryWhitespace() throws {
+        var document = try makeDocument(source: "left\r\n ", translated: false)
+        document.paragraphs[0].sourceRange.length += 3
+        document.paragraphs[0].separatorRange = .init(location: document.source.utf16.count, length: 0)
+        document.paragraphs.removeLast()
+        document.units[0].sourceRange = document.paragraphs[0].sourceRange
+        #expect(throws: CoreError.self) { try DocumentCodec.decode(DocumentCodec.encode(document)) }
+    }
+
+    @Test(arguments: ["\r", "\n", "\r\n"])
+    func titlesAndPlainTranslationsRejectLineBreaks(_ separator: String) throws {
+        let valid = try makeDocument()
+        var document = valid
+        document.title = "first\(separator)second"
+        #expect(throws: CoreError.self) { try DocumentCodec.decode(DocumentCodec.encode(document)) }
+
+        document = valid
+        document.translations[0].text = "first\(separator)second"
+        #expect(throws: CoreError.self) { try DocumentCodec.decode(DocumentCodec.encode(document)) }
+    }
+
     @Test func invalidReadingAnchorResetsToFirstParagraph() throws {
         var document = try makeDocument()
         document.readingAnchor = ReadingAnchor(paragraphID: UUID(), side: .translation, fraction: 2.0)

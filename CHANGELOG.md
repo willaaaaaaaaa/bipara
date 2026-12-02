@@ -4,6 +4,13 @@
 
 ### Fixed
 
+- Saving Settings restores the previous credentials and keeps the draft editable if the preferences write fails.
+- Concurrent Save As actions protect destinations with different letter casing on case-insensitive volumes.
+- Plain-text planning reports whitespace that would split a composed character before saving. Document validation also detects CRLF inside single-line fields and paragraph content.
+- A closed worker input pipe no longer terminates the app. An oversized worker response fails only the affected request. GLM automatic retries stop when their admission deadline expires.
+- A translation saved before the first result now reopens with its original model and direction, including after cancellation or failure.
+- Requests waiting for the worker use the current credential when admitted. Deleting or redirecting their configuration stops them locally.
+- New Markdown plans preserve combining marks at the start of translated passages. Saved plans retain their recorded units on Open and Resume.
 - Markdown translations accept bold and italic changes and keep literal punctuation readable in previews and exports. Valid passages survive a damaged or missing result in the same batch.
 
 ## 0.2.0 (2026-11-22)

@@ -513,3 +513,115 @@ extension MarkdownPlanTests {
         #expect(value.visibleUnitText(id, side: .translation) == text)
     }
 }
+
+extension MarkdownPlanTests {
+    private func attachCompletedJob(to value: inout BiparaDocument) {
+        value.resolvedDirection = .enToZh
+        value.jobSnapshot = JobSnapshot(jobID: UUID(), sourceRevision: 1, sourceLanguage: .en, targetLanguage: .zh,
+            provider: "openai", model: "fixture", profile: "openai-json-schema-v2", effort: .low,
+            translationPromptVersion: value.translationPromptVersion, alignmentPromptVersion: "alignment.v1")
+    }
+
+    @Test func leadingCombiningScalarsSurviveRequestPreviewAndExport() throws {
+        let marks = "\u{301}\u{302}"
+        let source = marks + "Read [guide].\n\n[guide]: /docs"
+        let reply = marks + "阅读[指南][guide]。"
+        let value = try prepared(source, reply)
+        let unit = try #require(value.units.first)
+        #expect(value.requestText(for: unit) == marks + "Read [guide][guide].")
+        #expect(value.visibleUnitText(unit.id, side: .source) == marks + "Read guide.")
+        #expect(value.visibleUnitText(unit.id, side: .translation) == marks + "阅读指南。")
+        #expect(value.markdownProjection()?.groups.first?.translation.first?.runs.map(\.text).joined() == marks + "阅读指南。")
+        #expect(value.markdownExport(bilingual: false, plain: true, allowPartial: false)?.hasPrefix(marks + "阅读指南。") == true)
+        let exported = try #require(value.markdownExport(bilingual: false, plain: false, allowPartial: false))
+        #expect(exported.hasPrefix(reply))
+        let parsed = try #require(try MarkdownSource.parse(exported).child(at: 0) as? Paragraph)
+        #expect(parsed.plainText == marks + "阅读指南。")
+    }
+
+    @Test func leadingCombiningScalarsCountAgainstTheFragmentBudget() throws {
+        let marks = "\u{301}\u{302}"
+        let letters = String(repeating: "a", count: WorkerContract.maxBatchTextBytes - marks.utf8.count - 1)
+        let source = marks + letters + " bb"
+        let plan = try #require(try MarkdownPlan.prepare(source, format: .markdown))
+        #expect(plan.units.compactMap(plan.requestText) == [marks + letters, "bb"])
+        let rows = zip(plan.units, [marks + "前段", marks + "后段"]).map {
+            UnitTranslation(unitID: $0.0.id, text: $0.1, completedAt: .distantPast)
+        }
+        let prepared = try plan.preparedBatch(rows, language: .zh, newUnitIDs: Set(plan.units.map(\.id)))
+        #expect(prepared == rows)
+        #expect(plan.replacedSource(using: Dictionary(uniqueKeysWithValues: prepared.map { ($0.unitID, $0.text) }), language: .zh)
+            == marks + "前段" + marks + "后段")
+    }
+
+    @Test(arguments: ["markdown-plan.v1", "markdown-plan.v2", "markdown-plan.v3", "markdown-plan.v4", "markdown-plan.v5"])
+    func legacyPlanRestoresOriginalRowsAndRequestBoundaries(_ version: String) throws {
+        let marks = "\u{301}\u{302}"
+        let letters = String(repeating: "a", count: WorkerContract.maxBatchTextBytes - marks.utf8.count - 1)
+        let source = marks + letters + " bb\n\n" + marks + "Next [guide].\n\n[guide]: /docs"
+        var value = try document(source, version: version)
+        #expect(value.units.compactMap(value.requestText) == [letters + " bb", "Next [guide][guide]."])
+        let first = try #require(value.units.first)
+        value.translations = [.init(unitID: first.id, text: marks + "已完成。", returnedModel: "saved-model", completedAt: .distantPast)]
+        attachCompletedJob(to: &value)
+        let bytes = try DocumentCodec.encode(value)
+        let restored = try DocumentCodec.decode(bytes)
+        #expect(restored.markdownPlan?.planVersion == version)
+        #expect(restored.units == value.units && restored.paragraphs == value.paragraphs)
+        #expect(restored.jobSnapshot == value.jobSnapshot && restored.translations == value.translations)
+        #expect(restored.units.compactMap(restored.requestText) == [letters + " bb", "Next [guide][guide]."])
+        #expect(restored.visibleUnitText(first.id, side: .translation) == "x " + marks + "已完成。")
+        #expect(try DocumentCodec.encode(restored) == bytes)
+    }
+}
+
+extension MarkdownPlanTests {
+    @Test(arguments: ["", "# ", "- ", "> ", ">", " ", "| ", "|"])
+    func leadingCombiningScalarsKeepSourcePrefixesAndRoundTrip(_ prefix: String) throws {
+        let tail = prefix.hasPrefix("|") ? " |\n| --- |" : ""
+        let marks = "\u{301}\u{302}"
+        let source = prefix + marks + "Read." + tail
+        let reply = marks + "阅读。"
+        var value = try prepared(source, reply)
+        let unit = try #require(value.units.first)
+        #expect(value.requestText(for: unit) == marks + "Read.")
+        #expect(value.visibleUnitText(unit.id, side: .source) == marks + "Read.")
+        #expect(value.visibleUnitText(unit.id, side: .translation) == reply)
+        #expect(value.markdownExport(bilingual: false, plain: false, allowPartial: false) == prefix + reply + tail)
+
+        attachCompletedJob(to: &value)
+        let opened = try DocumentCodec.decode(DocumentCodec.encode(value))
+        #expect(TextIdentity.equal(opened.source, source))
+        #expect(opened.units == value.units && opened.paragraphs == value.paragraphs)
+        #expect(opened.markdownExport(bilingual: false, plain: false, allowPartial: false) == prefix + reply + tail)
+    }
+
+    @Test(arguments: ["", "\"", "'"])
+    func markedFrontmatterScalarKeepsItsSyntax(_ quote: String) throws {
+        let marks = "\u{301}\u{302}"
+        let source = "---\ntitle: " + quote + marks + "Read" + quote + " # comment\n---"
+        let reply = marks + "阅读"
+        var value = try prepared(source, reply)
+        let unit = try #require(value.units.first)
+        #expect(value.requestText(for: unit) == marks + "Read")
+        #expect(value.visibleUnitText(unit.id, side: .translation) == reply)
+        let expected = "---\ntitle: \"" + reply + "\" # comment\n---"
+        #expect(value.markdownExport(bilingual: false, plain: false, allowPartial: false) == expected)
+
+        attachCompletedJob(to: &value)
+        let opened = try DocumentCodec.decode(DocumentCodec.encode(value))
+        #expect(TextIdentity.equal(opened.source, source))
+        #expect(opened.markdownExport(bilingual: false, plain: true, allowPartial: false) == expected)
+    }
+
+    @Test func hardBreakInQuoteKeepsTheNextLinePrefix() throws {
+        let marks = "\u{301}\u{302}"
+        let source = "> Read.\\\n>" + marks + "Continue."
+        let reply = "阅读。\\\n" + marks + "继续。"
+        let value = try prepared(source, reply)
+        let unit = try #require(value.units.first)
+        #expect(value.requestText(for: unit) == "Read.\\\n" + marks + "Continue.")
+        #expect(value.visibleUnitText(unit.id, side: .translation) == "阅读。\n" + marks + "继续。")
+        #expect(value.markdownExport(bilingual: false, plain: false, allowPartial: false) == "> 阅读。\\\n>" + marks + "继续。")
+    }
+}

@@ -7,7 +7,7 @@ extension BiparaDocument {
     public var translationPromptVersion: String {
         guard isMarkdown else { return WorkerContract.currentTranslationPromptVersion }
         switch markdownPlan?.planVersion {
-        case MarkdownPlan.version: return WorkerContract.markdownTranslationPromptVersion
+        case MarkdownPlan.v6, MarkdownPlan.v5: return WorkerContract.markdownTranslationPromptVersion
         case "markdown-plan.v4": return "translation.markdown.v4"
         case "markdown-plan.v3": return "translation.markdown.v2"
         default: return WorkerContract.legacyMarkdownTranslationPromptVersion
@@ -17,7 +17,7 @@ extension BiparaDocument {
     public func supportsTranslationPrompt(_ version: String) -> Bool {
         guard isMarkdown else { return WorkerContract.plainTranslationPromptVersions.contains(version) }
         guard let markdownPlan else { return false }
-        if ["markdown-plan.v4", MarkdownPlan.version].contains(markdownPlan.planVersion),
+        if ["markdown-plan.v4", MarkdownPlan.v5, MarkdownPlan.v6].contains(markdownPlan.planVersion),
            ["translation.markdown.v3", "translation.markdown.v4"].contains(version) { return true }
         return version == translationPromptVersion
     }
@@ -35,7 +35,7 @@ extension BiparaDocument {
         let cell = text.contains(#"\|"#) && plan.tops.contains { top in
             top.blocks.contains { $0.id == unit.paragraphID && $0.kind.isTableCell }
         }
-        return try? MarkdownInline(text, references: plan.references, tableCell: cell).visible
+        return try? plan.inline(text, tableCell: cell).visible
     }
 
     public func markdownProjection() -> MarkdownReadingProjection? {
@@ -66,7 +66,7 @@ extension MarkdownPlan {
     /// A reader-facing title from parsed source, independent of translation and presentation mode.
     public var suggestedTitle: String? {
         func visibleTitle(_ block: Block) -> String? {
-            guard let visible = try? MarkdownInline(block.payload, references: references, tableCell: block.kind.isTableCell).visible else { return nil }
+            guard let visible = try? inline(block.payload, tableCell: block.kind.isTableCell).visible else { return nil }
             return visible.split(whereSeparator: \.isNewline).lazy
                 .map { $0.trimmingCharacters(in: .whitespaces) }
                 .first { $0.rangeOfCharacter(from: .alphanumerics) != nil }
@@ -135,8 +135,8 @@ extension MarkdownPlan {
     private func anchors() -> [String: UUID] {
         var candidates: [String: [UUID]] = [:]
         for top in tops where top.startsSection {
-            guard let block = top.blocks.first, let inline = try? MarkdownInline(block.payload, references: references) else { continue }
-            let slug = inline.visible.lowercased().unicodeScalars.compactMap { scalar -> String? in
+            guard let block = top.blocks.first, let parsed = try? inline(block.payload) else { continue }
+            let slug = parsed.visible.lowercased().unicodeScalars.compactMap { scalar -> String? in
                 if scalar.properties.isWhitespace { return "-" }
                 if CharacterSet.alphanumerics.contains(scalar) || scalar == "-" || scalar == "_" { return String(scalar) }
                 return nil
@@ -154,15 +154,15 @@ extension MarkdownPlan {
         if let literal = block.literal {
             runs = [.init(literal)]
         } else if unitTexts.isEmpty {
-            runs = (try? MarkdownInline(block.payload, references: references, tableCell: block.kind.isTableCell).runs) ?? [.init(block.payload)]
+            runs = (try? inline(block.payload, tableCell: block.kind.isTableCell).runs) ?? [.init(block.payload)]
         } else {
             var result: [MarkdownReadingRun] = []
             for (index, pair) in unitTexts.enumerated() {
                 if index > 0, values == nil || language == .en { result.append(.init(" ")) }
                 let (id, text) = pair
-                let inline = (try? MarkdownInline(text, references: references, tableCell: block.kind.isTableCell).runs) ?? [.init(text)]
+                let parsed = (try? inline(text, tableCell: block.kind.isTableCell).runs) ?? [.init(text)]
                 var offset = 0
-                for run in inline {
+                for run in parsed {
                     let length = run.text.utf16.count
                     let target = run.destination.flatMap { destination in
                         destination.hasPrefix("#") ? anchors[String(destination.dropFirst()).removingPercentEncoding ?? ""] : nil

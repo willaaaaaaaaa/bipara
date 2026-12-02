@@ -277,6 +277,8 @@ struct AcceptanceRepairTests {
         defer { Task { await barrier.release(2) } }
         let replacementJob = try #require(app.workspace.tabs[index].job.snapshot)
         #expect(replacementJob.jobID != firstJob.jobID)
+        #expect(app.workspace.tabs[index].document.jobSnapshot == replacementJob)
+        #expect(app.workspace.tabs[index].document.translations.isEmpty)
         app.primaryAction()
         #expect(app.workspace.tabs[index].job.state == .paused)
         let resume = Task { await app.translate(session) }
@@ -441,6 +443,104 @@ struct AcceptanceRepairTests {
     }
 
     // MARK: - Runtime snapshots vs Settings edits (JOB-04)
+
+    @Test(arguments: [false, true])
+    func credentialRestorationRequiresRetryAfterAnAdmissionFailure(emptyStoredKey: Bool) async throws {
+        let gateway = ScriptedGateway()
+        let app = preparedRuntime(gateway)
+        let index = try app.workspace.newTab(source: String(repeating: "A sentence.\n", count: 80), direction: .enToZh)
+        let snapshot = DispatchFixtures.snapshot()
+        let missing = GatewayError(code: .missingCredential, isLocal: true)
+        var lookups = 0
+        let resolver: TranslationCoordinator.CredentialResolver = { _ in
+            lookups += 1
+            if lookups == 1 {
+                if emptyStoredKey { return "" }
+                throw missing
+            }
+            return "restored-fixture"
+        }
+        await #expect(throws: missing) {
+            try await app.coordinator.translate(tabIndex: index, workspace: app.workspace, snapshot: snapshot,
+                                                binding: DispatchFixtures.binding(), credential: resolver)
+        }
+        #expect(lookups == 1)
+        #expect(gateway.dispatchCount == 0)
+        try await app.coordinator.translate(tabIndex: index, workspace: app.workspace, snapshot: snapshot,
+                                            binding: DispatchFixtures.binding(), credential: resolver)
+        #expect(app.workspace.tabs[index].job.state == .completed)
+        #expect(gateway.dispatchCount == 2)
+    }
+
+    @Test func closingFailedJobCancelsSiblingStillWaitingForReply() async throws {
+        let gateway = ScriptedGateway(), barrier = TestBarrier()
+        gateway.barrier = barrier
+        let app = preparedRuntime(gateway)
+        let index = try app.workspace.newTab(source: String(repeating: "A sentence.\n", count: 80), direction: .enToZh)
+        let session = app.workspace.tabs[index].sessionID
+        var lookups = 0, finished = false
+        let job = Task {
+            defer { finished = true }
+            try await app.coordinator.translate(tabIndex: index, workspace: app.workspace, snapshot: DispatchFixtures.snapshot(),
+                                                binding: DispatchFixtures.binding()) { _ in
+                lookups += 1
+                if lookups == 2 { throw GatewayError(code: .missingCredential, isLocal: true) }
+                return "original-fixture"
+            }
+        }
+        defer { job.cancel(); Task { await barrier.release(1) } }
+        try await appWaitUntil { app.workspace.tabs[index].job.state == .failed && gateway.dispatchCount == 1 }
+        app.alertHandler = { _, _, _ in 1 } // Discard the unsaved job.
+        #expect(await app.close(session))
+        try await appWaitUntil { finished }
+        #expect(app.workspace.tabs.isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func zeroResultJobSavesAndReopensWithOriginalBinding(cancel: Bool) async throws {
+        let gateway = ScriptedGateway(), barrier = TestBarrier()
+        gateway.barrier = barrier
+        gateway.failAtDispatch = 1
+        let app = preparedRuntime(gateway)
+        let index = try app.workspace.newTab(source: "The window is open.")
+        let session = app.workspace.tabs[index].sessionID
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".bipara")
+        defer { try? FileManager.default.removeItem(at: file) }
+        #expect(await app.save(session, to: file))
+        let job = Task { await app.translate(session) }
+        defer { Task { await barrier.release(1) } }
+        try await appWaitUntil { await barrier.count == 1 }
+        let tab = app.workspace.tabs[index]
+        #expect(tab.isDirty)
+        #expect(tab.document.translations.isEmpty)
+        let snapshot = try #require(tab.document.jobSnapshot)
+        #expect(snapshot == tab.job.snapshot)
+        #expect(tab.document.resolvedDirection == .enToZh)
+        #expect(await app.save(session))
+        if cancel { app.coordinator.cancel(tabIndex: index, workspace: app.workspace) }
+        await barrier.release(1)
+        await job.value
+        #expect(app.workspace.tabs[index].job.state == (cancel ? .paused : .failed))
+        #expect(!app.workspace.tabs[index].isDirty)
+        #expect(try DocumentCodec.decode(Data(contentsOf: file)).jobSnapshot == snapshot)
+        #expect(await app.close(session))
+        await app.open(file)
+        let opened = try #require(app.workspace.activeTab)
+        #expect(opened.job.state == .paused)
+        #expect(opened.document.translations.isEmpty)
+        #expect(opened.document.resolvedDirection == .enToZh)
+        #expect(!opened.isDirty)
+        await app.translate(opened.sessionID)
+        let request = try #require(app.bindingRequest)
+        #expect(request.snapshot == snapshot)
+        #expect(gateway.dispatchCount == 1)
+        gateway.barrier = nil
+        let match = try #require(request.matches.first)
+        app.bindAndResume(request, configurationID: match.id)
+        try await appWaitUntil { app.workspace.activeTab?.job.state == .completed }
+        #expect(app.workspace.activeTab?.document.jobSnapshot == snapshot)
+        #expect(gateway.requests[1].units.map(\.unitID) == opened.document.units.map(\.id))
+    }
 
     @Test func settingsEditsDoNotMutateJobAndDeletionBlocksLaterDispatches() async throws {
         let g=ScriptedGateway(),barrier=TestBarrier();g.barrier=barrier

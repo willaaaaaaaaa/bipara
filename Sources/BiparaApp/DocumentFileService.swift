@@ -16,8 +16,34 @@ public actor DocumentFileService {
         case unavailableMarkdownPlan
     }
 
-    private var activeSavesByDestination: [URL: UUID] = [:]
-    private var saveOwners: [URL: UUID] = [:] // tab session identity
+    private struct DestinationKey: Hashable {
+        let directory: String
+        let name: String
+        let caseSensitive: Bool
+
+        init(_ url: URL) {
+            let parent = url.deletingLastPathComponent()
+            directory = DocumentFileService.fileIdentity(parent) ?? parent.path
+            let resources = try? parent.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
+            caseSensitive = resources?.volumeSupportsCaseSensitiveNames != false
+            name = url.lastPathComponent
+        }
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            guard lhs.directory == rhs.directory, lhs.caseSensitive == rhs.caseSensitive else { return false }
+            if lhs.caseSensitive { return lhs.name.utf8.elementsEqual(rhs.name.utf8) }
+            return lhs.name.compare(rhs.name, options: .caseInsensitive) == .orderedSame
+        }
+
+        func hash(into hasher: inout Hasher) {
+            // Foundation's filename comparison can equate names with different folded bytes.
+            hasher.combine(directory)
+        }
+    }
+
+    // A present entry owns the write slot, even when it has no waiting saves.
+    private var saveQueues: [DestinationKey: [CheckedContinuation<Void, Never>]] = [:]
+    private var saveOwners: [DestinationKey: (url: URL, session: UUID)] = [:]
 
     private let write: @Sendable (Data, URL) async throws -> Void
 
@@ -25,17 +51,30 @@ public actor DocumentFileService {
         self.write = write
     }
 
-    public static func canonicalURL(_ url: URL) -> URL { url.standardizedFileURL.resolvingSymlinksInPath() }
+    public static func canonicalURL(_ url: URL) -> URL {
+        let resolved = url.standardizedFileURL.resolvingSymlinksInPath()
+        return resolved.deletingLastPathComponent().resolvingSymlinksInPath().appendingPathComponent(resolved.lastPathComponent)
+    }
+
+    static func sameDestination(_ lhs: URL, _ rhs: URL) -> Bool {
+        DestinationKey(canonicalURL(lhs)) == DestinationKey(canonicalURL(rhs))
+    }
 
     public func reserveDestination(_ url: URL, ownerSessionID: UUID) throws {
         let url = Self.canonicalURL(url)
-        let identity = Self.fileIdentity(url)
-        for (owned, owner) in saveOwners where owner != ownerSessionID {
-            if owned == url || (identity != nil && identity == Self.fileIdentity(owned)) {
-                throw FileError.destinationOwnedByAnotherTab
-            }
+        try reserveDestination(DestinationKey(url), at: url, ownerSessionID: ownerSessionID)
+    }
+
+    private func reserveDestination(_ destination: DestinationKey, at url: URL, ownerSessionID: UUID) throws {
+        if let owner = saveOwners[destination], owner.session != ownerSessionID {
+            throw FileError.destinationOwnedByAnotherTab
         }
-        saveOwners[url] = ownerSessionID
+        if let identity = Self.fileIdentity(url), saveOwners.values.contains(where: {
+            $0.session != ownerSessionID && Self.fileIdentity($0.url) == identity
+        }) {
+            throw FileError.destinationOwnedByAnotherTab
+        }
+        saveOwners[destination] = (url, ownerSessionID)
     }
 
     private static func fileIdentity(_ url: URL) -> String? {
@@ -57,23 +96,22 @@ public actor DocumentFileService {
 
     // MARK: Save
 
-    /// Serializes the save for its destination: a queued save captures its
-    /// snapshot when it begins, so an older write can never finish after a
-    /// newer one. The write is a sibling temporary file followed by an
-    /// atomic replace.
+    /// Writes caller-provided snapshots to a destination in queue order.
+    /// The write is a sibling temporary file followed by an atomic replace.
     public func save(
         _ document: BiparaDocument,
         to url: URL,
         ownerSessionID: UUID
     ) async throws {
         let url = Self.canonicalURL(url)
-        try reserveDestination(url, ownerSessionID: ownerSessionID)
-        if activeSavesByDestination[url] != nil {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                waitersByDestination[url, default: []].append(continuation)
+        let destination = DestinationKey(url)
+        try reserveDestination(destination, at: url, ownerSessionID: ownerSessionID)
+        if saveQueues[destination] != nil {
+            await withCheckedContinuation { continuation in
+                saveQueues[destination, default: []].append(continuation)
             }
-        } else { activeSavesByDestination[url] = UUID() }
-        defer { resumeNextWaiter(url: url) }
+        } else { saveQueues[destination] = [] }
+        defer { resumeNextWaiter(for: destination) }
         try Task.checkCancellation()
 
         let data: Data
@@ -87,24 +125,20 @@ public actor DocumentFileService {
         catch { throw FileError.writeFailed("write failed") }
     }
 
-    private var waitersByDestination: [URL: [CheckedContinuation<Void, Error>]] = [:]
-
-    private func resumeNextWaiter(url: URL) {
-        if var waiters = waitersByDestination[url], !waiters.isEmpty {
-            let next = waiters.removeFirst()
-            waitersByDestination[url] = waiters
-            next.resume()
-        } else { activeSavesByDestination[url] = nil }
+    private func resumeNextWaiter(for destination: DestinationKey) {
+        if saveQueues[destination]?.isEmpty == false {
+            saveQueues[destination]?.removeFirst().resume()
+        } else { saveQueues[destination] = nil }
     }
 
     public func releaseDestination(_ url: URL, ownerSessionID: UUID) {
-        let url = Self.canonicalURL(url)
-        if saveOwners[url] == ownerSessionID {
-            saveOwners[url] = nil
+        let destination = DestinationKey(Self.canonicalURL(url))
+        if saveOwners[destination]?.session == ownerSessionID {
+            saveOwners[destination] = nil
         }
     }
 
-    func queuedSaves(to url: URL) -> Int { waitersByDestination[Self.canonicalURL(url)]?.count ?? 0 }
+    func queuedSaves(to url: URL) -> Int { saveQueues[DestinationKey(Self.canonicalURL(url))]?.count ?? 0 }
 
     // MARK: Open
 

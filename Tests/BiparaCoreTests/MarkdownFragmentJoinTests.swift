@@ -118,6 +118,20 @@ struct MarkdownFragmentJoinTests {
         try legacy.validateTranslations(previous.translations, language: .zh)
     }
 
+    @Test func combiningScalarsAfterAProtectedLinkSurviveAFragmentJoin() throws {
+        let marks = "\u{301}\u{302}"
+        let source = "Read [guide](/docs) " + longProse + "tail"
+        let (plan, doc) = try fixture(source, replies: ["[指南](/docs)", marks + "结尾"])
+        try plan.validateTranslations(doc.translations, language: .zh)
+        let reopened = try DocumentCodec.decode(DocumentCodec.encode(doc))
+        let markdown = try #require(reopened.markdownExport(bilingual: false, plain: false, allowPartial: false))
+        let reparsed = try #require(try MarkdownPlan.prepare(markdown, format: .markdown))
+        let runs = try #require(reparsed.projection(translations: [], language: .zh, mode: .rendered).groups.first?.source.first?.runs)
+        #expect(runs.map(\.text).joined() == "指南" + marks + "结尾")
+        #expect(runs.compactMap(\.destination) == ["/docs"])
+        #expect(reopened.markdownExport(bilingual: false, plain: true, allowPartial: false) == "指南" + marks + "结尾")
+    }
+
     @Test func hardBreakAndInlineCodeSurviveAFragmentJoin() throws {
         let source = "one\\\ntwo `a` " + longProse + "tail"
         let (plan, doc) = try fixture(source, replies: ["甲\\\n乙 `a`", "尾"])

@@ -3,6 +3,30 @@ import Markdown
 
 /// Inline payload parsing and canonical visible unit strings.
 struct MarkdownInline {
+    // The space can join the payload's first scalar into the same grapheme.
+    // Saved plans through v5 depend on the old Character-based removal.
+    enum Prefix {
+        case legacy, scalar
+
+        static let text = "x "
+        static let length = text.utf16.count
+
+        func isPresent(in value: String) -> Bool {
+            switch self {
+            case .legacy: value.hasPrefix(Self.text)
+            case .scalar: value.utf8.starts(with: Self.text.utf8)
+            }
+        }
+
+        func removing(from value: String) -> String {
+            switch self {
+            case .legacy: String(value.dropFirst(Self.length))
+            case .scalar: String(value.unicodeScalars.dropFirst(Self.length))
+            }
+        }
+    }
+
+    let prefix: Prefix
     var signature: [String] = []
     var runs: [MarkdownReadingRun] = []
     var prose = ""
@@ -13,11 +37,12 @@ struct MarkdownInline {
     var hasProse: Bool { prose.unicodeScalars.contains { CharacterSet.letters.contains($0) } }
     var visible: String { runs.map(\.text).joined() }
 
-    init(_ raw: String, references: MarkdownReferences, tableCell: Bool = false) throws {
+    init(_ raw: String, references: MarkdownReferences, tableCell: Bool = false, prefix: Prefix = .scalar) throws {
+        self.prefix = prefix
         // GFM removes one backslash immediately before each pipe when it splits
         // a table row, before the inline parser interprets code or references.
         let payload = tableCell ? raw.replacingOccurrences(of: #"\|"#, with: "|") : raw
-        source = MarkdownCoordinates("x " + payload)
+        source = MarkdownCoordinates(Prefix.text + payload)
         guard !payload.isEmpty else { return }
         let document = try MarkdownSource.parse(source.text + "\n\n" + references.definitions(for: payload))
         guard document.childCount == 1, let paragraph = document.child(at: 0) as? Paragraph else {
@@ -25,13 +50,13 @@ struct MarkdownInline {
         }
         self.paragraph = paragraph
         for node in paragraph.children {
-            if runs.isEmpty, let first = node as? Markdown.Text, first.string.hasPrefix("x ") {
-                let text = String(first.string.dropFirst(2))
+            if runs.isEmpty, let first = node as? Markdown.Text, prefix.isPresent(in: first.string) {
+                let text = prefix.removing(from: first.string)
                 if !text.isEmpty { runs.append(.init(text)); prose += text }
                 continue
             }
             append(node, style: [], destination: nil)
-            if !(node is Markdown.Text), let range = source.range(node.range)?.offset(by: -2) {
+            if !(node is Markdown.Text), let range = source.range(node.range)?.offset(by: -Prefix.length) {
                 indivisible.append(range)
             }
         }
@@ -47,7 +72,9 @@ struct MarkdownInline {
                let labelEnd = labelEnd(of: node, raw: raw) {
                 start += raw[...labelEnd].utf16.count
             }
-            if start >= 2 { protectedOffsets.insert(integersIn: (start - 2)..<(end - 2)) }
+            if start >= Prefix.length {
+                protectedOffsets.insert(integersIn: (start - Prefix.length)..<(end - Prefix.length))
+            }
         }
         var tag: String
         switch node {
@@ -165,7 +192,7 @@ struct MarkdownInline {
     func protects(_ utf16Offset: Int) -> Bool { protectedOffsets.contains(utf16Offset) }
 
     func fragments() throws -> [String] {
-        let payload = String(source.text.dropFirst(2))
+        let payload = prefix.removing(from: source.text)
         let limit = WorkerContract.maxBatchTextBytes
         guard payload.utf8.count > limit else { return [payload] }
         var fragments: [String] = []

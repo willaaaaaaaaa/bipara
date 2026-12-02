@@ -54,6 +54,36 @@ struct DocumentFileServiceTests {
         try await service.save(document, to: url, ownerSessionID: UUID())
     }
 
+    @Test(arguments: [("Report", "report"), ("Straße", "STRASSE"), ("ς", "σ"), ("ᲈ", "ꙋ")])
+    func destinationReservationsRespectVolumeCaseSensitivity(names: (String, String)) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("bipara-\(UUID())")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let flags = try directory.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
+        let caseSensitive = try #require(flags.volumeSupportsCaseSensitiveNames as Bool?)
+        let upper = directory.appendingPathComponent(names.0 + ".bipara")
+        let lower = directory.appendingPathComponent(names.1 + ".bipara")
+        let service = DocumentFileService()
+        let first = UUID(), second = UUID()
+
+        // Reserve both spellings before a file can supply its inode.
+        try await service.reserveDestination(upper, ownerSessionID: first)
+        #expect(DocumentFileService.sameDestination(upper, lower) == !caseSensitive)
+        if caseSensitive {
+            try await service.reserveDestination(lower, ownerSessionID: second)
+            try await service.save(makeDocument(source: "Upper case."), to: upper, ownerSessionID: first)
+            try await service.save(makeDocument(source: "Lower case."), to: lower, ownerSessionID: second)
+            #expect(try await service.open(upper).source == "Upper case.")
+            #expect(try await service.open(lower).source == "Lower case.")
+        } else {
+            await #expect(throws: DocumentFileService.FileError.destinationOwnedByAnotherTab) {
+                try await service.reserveDestination(lower, ownerSessionID: second)
+            }
+            await service.releaseDestination(lower, ownerSessionID: first)
+            try await service.reserveDestination(upper, ownerSessionID: second)
+        }
+    }
+
     @Test func concurrentSavesSerializeAndNewerSnapshotWins() async throws {
         let barrier = TestBarrier()
         let writes = WriteCounter()

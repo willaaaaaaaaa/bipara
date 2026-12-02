@@ -1,6 +1,6 @@
 import BiparaAppKit
 import BiparaCore
-import BiparaWorker
+@testable import BiparaWorker
 import Foundation
 import Testing
 
@@ -532,5 +532,176 @@ struct CoordinatorRealWorkerTests {
             plan, paragraph: tab.document.paragraphs[0], translations: translations, targetLanguage: .en
         )
         #expect(assembly?.text == "Li Ming has not confirmed Friday's meeting.")
+    }
+}
+
+@MainActor
+@Suite("Settings changes across worker admission")
+struct CoordinatorAdmissionTests {
+    enum SettingsChange: CaseIterable {
+        case rotate, delete, deleteKey, retarget, authentication
+    }
+
+    @Test(arguments: SettingsChange.allCases)
+    func queuedBatchRevalidatesWhileDispatchedSiblingFinishes(_ change: SettingsChange) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("bipara-admission-\(UUID())")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let worker = try gatedWorker(in: directory)
+        let gateway = PythonModelGateway(executableURL: worker, expectedMaxInflight: 2,
+                                         timeouts: GatewayTimeouts(startup: 5, watchdog: 15))
+        defer { Task { await gateway.shutdown() } }
+
+        let suite = "dev.bipara.test.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let credentials = FaultCredentials()
+        let record = SavedResponsesFixture.record()
+        let settings = SettingsStore(defaults: defaults, keychain: credentials, record: record)
+        let model = try #require(record.defaultConfiguration)
+        try credentials.setKey("original-fixture", configurationID: model.id)
+
+        let blockRequest = TranslateBatchRequest(sourceLanguage: .en, targetLanguage: .zh, contextBefore: "",
+            contextAfter: "", units: [.init(unitID: UUID(), kind: .sentence, text: "A separate job.")])
+        let block = Task {
+            try await gateway.translateBatch(blockRequest, configuration: ModelConfiguration(
+                provider: model.provider, model: model.modelID, profile: model.profile, baseURL: model.baseURL,
+                effort: model.effort, apiKey: "blocker-fixture", requestOptions: model.requestOptions))
+        }
+        defer { block.cancel() }
+        try await waitUntil { exists("received-1", in: directory) }
+
+        let workspace = WorkspaceStore()
+        let source = (0..<80).map { "Sentence number \($0) with distinct content." }.joined(separator: "\n")
+        let index = try workspace.newTab(source: source, direction: .enToZh)
+        let coordinator = TranslationCoordinator(gateway: gateway)
+        let snapshot = DispatchFixtures.snapshot(provider: model.provider, model: model.modelID, profile: model.profile, effort: model.effort)
+        let job = Task {
+            try await coordinator.translate(tabIndex: index, workspace: workspace, snapshot: snapshot,
+                                            binding: model.runtimeBinding) { binding in
+                do { return try settings.resolveCredential(binding) }
+                catch SettingsStore.SettingsError.configurationUnavailable {
+                    throw GatewayError(code: .configurationUnavailable, isLocal: true)
+                } catch SettingsStore.SettingsError.missingCredential {
+                    throw GatewayError(code: .missingCredential, isLocal: true)
+                }
+            }
+        }
+        defer { job.cancel() }
+        try await waitUntil {
+            let status = await gateway.diagnostics()
+            return exists("received-2", in: directory) && status.waiting == 1
+        }
+        #expect(try receivedKey(2, in: directory) == "original-fixture")
+
+        switch change {
+        case .rotate:
+            settings.setKeyDraft(.set("rotated-fixture"), configurationID: model.id)
+        case .delete:
+            let replacement = record.modelConfigurations.first { $0.id != model.id }?.id
+            settings.removeConfigurationFromDraft(id: model.id, replacement: replacement)
+        case .deleteKey:
+            settings.setKeyDraft(.delete, configurationID: model.id)
+        case .retarget:
+            settings.updateDraft { $0.modelConfigurations[0].baseURL = "https://replacement.example/v1/" }
+            settings.setKeyDraft(.set("replacement-fixture"), configurationID: model.id)
+        case .authentication:
+            settings.updateDraft { $0.modelConfigurations[0].requestOptions?.authentication = .apiKey }
+            settings.setKeyDraft(.set("replacement-fixture"), configurationID: model.id)
+        }
+        try settings.saveDraft()
+        try release(1, in: directory)
+        _ = try await block.value
+
+        if change == .rotate {
+            try await waitUntil { exists("received-3", in: directory) }
+            #expect(try receivedKey(3, in: directory) == "rotated-fixture")
+            try release(3, in: directory)
+        } else {
+            try await waitUntil { workspace.tabs[index].job.state == .failed }
+            #expect(await gateway.diagnostics().slots == 1)
+        }
+        try release(2, in: directory)
+
+        if change == .rotate {
+            try await job.value
+            #expect(workspace.tabs[index].document.translations.count == 80)
+        } else {
+            let code: GatewayError.Code = change == .deleteKey ? .missingCredential : .configurationUnavailable
+            await #expect(throws: GatewayError(code: code, isLocal: true)) { try await job.value }
+            #expect(workspace.tabs[index].job.state == .failed)
+            let count = workspace.tabs[index].document.translations.count
+            #expect(count == 16 || count == 64)
+        }
+        #expect(await gateway.diagnostics().slots == 0)
+        await gateway.shutdown()
+        #expect(exists("received-3", in: directory) == (change == .rotate))
+        #expect(!exists("cancelled", in: directory))
+    }
+
+    private func waitUntil(_ condition: () async -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !(await condition()) {
+            try #require(ContinuousClock.now < deadline)
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    private func exists(_ name: String, in directory: URL) -> Bool {
+        FileManager.default.fileExists(atPath: directory.appendingPathComponent(name).path)
+    }
+
+    private func receivedKey(_ number: Int, in directory: URL) throws -> String {
+        try String(contentsOf: directory.appendingPathComponent("received-\(number)"), encoding: .utf8)
+    }
+
+    private func release(_ number: Int, in directory: URL) throws {
+        try Data().write(to: directory.appendingPathComponent("release-\(number)"))
+    }
+
+    private func gatedWorker(in directory: URL) throws -> URL {
+        let python = CoordinatorRealWorkerTests.repoRoot.appendingPathComponent("Worker/.venv/bin/python")
+        let worker = directory.appendingPathComponent("worker.py")
+        let prompts = try String(decoding: JSONEncoder().encode(WorkerContract.promptVersions), as: UTF8.self)
+        let source = #"""
+        #!\#(python.path)
+        import json, sys, threading, time
+        from pathlib import Path
+
+        root = Path(__file__).parent
+        lock = threading.Lock()
+        def send(frame):
+            with lock:
+                print(json.dumps(frame), flush=True)
+        def reply(request, number):
+            while not (root / f"release-{number}").exists():
+                time.sleep(0.005)
+            config = request["config"]
+            rows = [{"unit_id": row["unit_id"], "text": "译文"} for row in request["input"]["units"]]
+            meta = dict(provider=config["provider"], requested_model=config["model"], requested_effort=config["effort"],
+                        prompt_version=request["prompt_version"], returned_model=None, input_tokens=None, output_tokens=None)
+            send(dict(v=2, type="result", id=request["id"], data=dict(translations=rows), meta=meta))
+
+        sys.stdin.readline()
+        send(dict(v=2, type="ready", worker_version="fixture", max_inflight=2, prompt_versions=\#(prompts)))
+        number = 0
+        for line in sys.stdin:
+            request = json.loads(line)
+            if request["type"] == "shutdown":
+                send(dict(v=2, type="stopped"))
+                break
+            if request["type"] == "cancel":
+                (root / "cancelled").touch()
+                continue
+            number += 1
+            key = root / f"received-{number}"
+            temporary = key.with_suffix(".tmp")
+            temporary.write_text(request["credentials"]["api_key"])
+            temporary.replace(key)
+            threading.Thread(target=reply, args=(request, number), daemon=True).start()
+        """#
+        try source.write(to: worker, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: worker.path)
+        return worker
     }
 }

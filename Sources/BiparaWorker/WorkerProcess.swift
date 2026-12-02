@@ -13,7 +13,7 @@ public struct WireTerminal: Sendable {
 /// hop into the manager by instance identity so a poisoned or replaced
 /// instance's late frames are ignored.
 /// `@unchecked Sendable` confinement contract: all mutable registry state
-/// (`pending`, `terminalSeen`, `didCompleteHandshake`) is touched only on
+/// (`pending`, `didCompleteHandshake`) is touched only on
 /// the owning `WorkerManager` actor; cross-domain uses are the immutable
 /// pipes/process/writer handles, which are individually thread-safe.
 final class WorkerInstance: @unchecked Sendable {
@@ -27,7 +27,6 @@ final class WorkerInstance: @unchecked Sendable {
     var stderrBytes = 0
 
     private(set) var pending: [String: PendingRequest] = [:]
-    private(set) var terminalSeen: Set<String> = []
     private(set) var didCompleteHandshake = false
 
     let executableURL: URL
@@ -52,9 +51,15 @@ final class WorkerInstance: @unchecked Sendable {
 
     /// Configures and launches the child. Throws before spawn on a missing
     /// executable; a spawn failure maps to a local startup error.
-    func launch() throws {
+    func launch(onWriteFailure: @escaping @Sendable () -> Void) throws {
         guard FileManager.default.isExecutableFile(atPath: executableURL.path) else {
             throw GatewayError(code: .executableMissing, isLocal: true)
+        }
+        let input = stdin.fileHandleForWriting
+        // A child can close stdin before stdout or process exit is observed.
+        // Keep a broken pipe local to this writer so FileHandle can report EPIPE.
+        guard fcntl(input.fileDescriptor, F_SETNOSIGPIPE, 1) == 0 else {
+            throw GatewayError(code: .startupFailed, isLocal: true)
         }
         process.executableURL = executableURL
         process.standardInput = stdin
@@ -66,21 +71,21 @@ final class WorkerInstance: @unchecked Sendable {
         } catch {
             throw GatewayError(code: .startupFailed, isLocal: true)
         }
-        writer.attach(handle: stdin.fileHandleForWriting)
+        writer.attach(handle: input, onWriteFailure: onWriteFailure)
     }
 
-    // MARK: Frame emission (manager-actor confined)
+    // MARK: Frame handoff (serialized by the lifecycle and admission gates)
 
     func sendHello() {
-        writer.write(frame: ["v": 2, "type": "hello"])
+        writer.write { ["v": 2, "type": "hello"] }
     }
 
     func sendShutdown() {
-        writer.write(frame: ["v": 2, "type": "shutdown"])
+        writer.write { ["v": 2, "type": "shutdown"] }
     }
 
     func sendCancel(requestID: String) {
-        writer.write(frame: ["v": 2, "type": "cancel", "id": requestID])
+        writer.write { ["v": 2, "type": "cancel", "id": requestID] }
     }
 
     /// Serializes the exact translate request envelope. UUIDs are canonical
@@ -106,30 +111,32 @@ final class WorkerInstance: @unchecked Sendable {
         configuration: ModelConfiguration,
         requestID: String
     ) {
-        var frame: [String: Any] = [
-            "v": 2,
-            "type": "request",
-            "id": requestID,
-            "op": "translate",
-            "config": Self.wireConfig(configuration),
-            "credentials": Self.wireCredentials(configuration),
-            "prompt_version": request.promptVersion,
-            "input": [
-                "source_language": request.sourceLanguage.rawValue,
-                "target_language": request.targetLanguage.rawValue,
-                "context_before": request.contextBefore,
-                "context_after": request.contextAfter,
-                "units": request.units.map { unit in
-                    [
-                        "unit_id": unit.unitID.uuidString.lowercased(),
-                        "kind": unit.kind.rawValue,
-                        "text": unit.text,
-                    ] as [String: Any]
-                },
-            ] as [String: Any],
-        ]
-        if request.singleTextRecovery { frame["recovery"] = WorkerContract.singleTextRecoveryVersion }
-        writer.write(frame: frame)
+        writer.write {
+            var frame: [String: Any] = [
+                "v": 2,
+                "type": "request",
+                "id": requestID,
+                "op": "translate",
+                "config": Self.wireConfig(configuration),
+                "credentials": Self.wireCredentials(configuration),
+                "prompt_version": request.promptVersion,
+                "input": [
+                    "source_language": request.sourceLanguage.rawValue,
+                    "target_language": request.targetLanguage.rawValue,
+                    "context_before": request.contextBefore,
+                    "context_after": request.contextAfter,
+                    "units": request.units.map { unit in
+                        [
+                            "unit_id": unit.unitID.uuidString.lowercased(),
+                            "kind": unit.kind.rawValue,
+                            "text": unit.text,
+                        ] as [String: Any]
+                    },
+                ] as [String: Any],
+            ]
+            if request.singleTextRecovery { frame["recovery"] = WorkerContract.singleTextRecoveryVersion }
+            return frame
+        }
     }
 
     func sendAlign(
@@ -137,7 +144,7 @@ final class WorkerInstance: @unchecked Sendable {
         configuration: ModelConfiguration,
         requestID: String
     ) {
-        writer.write(frame: [
+        writer.write { [
             "v": 2,
             "type": "request",
             "id": requestID,
@@ -154,13 +161,13 @@ final class WorkerInstance: @unchecked Sendable {
                     "after": request.after,
                 ],
             ] as [String: Any],
-        ])
+        ] }
     }
 
     // MARK: Registry (manager-actor confined)
 
-    /// The physical in-flight count includes draining (cancelled) entries:
-    /// a slot is released only at the terminal event.
+    /// Reservations, sent requests, and cancelled requests still draining
+    /// all count against the physical limit.
     var physicalSlotsInUse: Int { pending.count }
 
     func register(entry: PendingRequest) {
@@ -170,10 +177,6 @@ final class WorkerInstance: @unchecked Sendable {
     func entry(for requestID: String) -> PendingRequest? { pending[requestID] }
 
     func removeEntry(requestID: String) -> PendingRequest? { pending.removeValue(forKey: requestID) }
-
-    func markTerminalSeen(requestID: String) { terminalSeen.insert(requestID) }
-
-    func hasSeenTerminal(requestID: String) -> Bool { terminalSeen.contains(requestID) }
 
     var pendingEntries: [PendingRequest] { Array(pending.values) }
 
@@ -215,8 +218,16 @@ final class WorkerInstance: @unchecked Sendable {
 /// already-emitted terminal always wins over a later cancellation.
 enum PendingOutcome {
     case payload(WireTerminal)
-    case failure(GatewayError)
+    case failure(any Error)
     case cancelledByCaller
+}
+
+enum DispatchOutcome: Sendable {
+    case sent(ContinuousClock.Instant)
+    case deferred
+    case expired
+    case inactive
+    case failed(any Error)
 }
 
 /// In-memory identity of an independently scheduled GLM connection.
@@ -235,6 +246,8 @@ struct GLMRoute: Hashable, Sendable {
 
 /// A pending (or cancelled-and-draining) request.
 final class PendingRequest: @unchecked Sendable {
+    private enum DispatchState { case waiting, deferred, sent }
+
     let requestID: String
     let owner: UUID?
     let route: GLMRoute?
@@ -242,6 +255,7 @@ final class PendingRequest: @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<WireTerminal, Error>?
     private var outcome: PendingOutcome?
+    private var dispatchState: DispatchState = .waiting
 
     init(requestID: String, owner: UUID?, route: GLMRoute?, isTranslation: Bool) {
         self.owner = owner
@@ -250,10 +264,47 @@ final class PendingRequest: @unchecked Sendable {
         self.requestID = requestID
     }
 
-    func dispatchIfActive(_ dispatch: () -> Void) {
-        lock.lock()
-        defer { lock.unlock() }
-        if outcome == nil { dispatch() }
+    var wasSent: Bool { lock.withLock { dispatchState == .sent } }
+
+    func deferIfUnsent() {
+        lock.withLock {
+            if dispatchState == .waiting { dispatchState = .deferred }
+        }
+    }
+
+    func resetDeferredDispatch() -> Bool {
+        lock.withLock {
+            guard outcome == nil else { return false }
+            dispatchState = .waiting
+            return true
+        }
+    }
+
+    // Keep the Settings lookup and enqueue in one main-actor turn. The
+    // lock protects the enqueue against cancellation, worker shutdown, and
+    // a newly cooled route without holding it during the Keychain lookup.
+    @MainActor
+    func dispatchIfActive(deadline: ContinuousClock.Instant?, prepare: () throws -> () -> Void) -> DispatchOutcome {
+        if let blocked = lock.withLock({ dispatchBlock(deadline: deadline) }) { return blocked }
+        let prepared = Result { try prepare() }
+        return lock.withLock {
+            if let blocked = dispatchBlock(deadline: deadline) { return blocked }
+            switch prepared {
+            case .success(let dispatch):
+                dispatch()
+                dispatchState = .sent
+                return .sent(ContinuousClock.now)
+            case .failure(let error):
+                return .failed(error)
+            }
+        }
+    }
+
+    private func dispatchBlock(deadline: ContinuousClock.Instant?) -> DispatchOutcome? {
+        if outcome != nil { return .inactive }
+        if let deadline, ContinuousClock.now >= deadline { return .expired }
+        if dispatchState == .deferred { return .deferred }
+        return nil
     }
 
     func awaitTerminal() async throws -> WireTerminal {
@@ -309,18 +360,25 @@ final class PendingRequest: @unchecked Sendable {
 final class FrameWriter: @unchecked Sendable {
     private let queue = DispatchQueue(label: "bipara.worker-writer")
     private var handle: FileHandle?
+    private var onWriteFailure: (@Sendable () -> Void)?
 
-    func attach(handle newHandle: FileHandle) {
-        queue.sync { handle = newHandle }
+    func attach(handle newHandle: FileHandle, onWriteFailure: @escaping @Sendable () -> Void) {
+        queue.sync {
+            handle = newHandle
+            self.onWriteFailure = onWriteFailure
+        }
     }
 
-    func write(frame: [String: Any]) {
-        guard let data = try? JSONSerialization.data(withJSONObject: frame, options: [.sortedKeys]) else { return }
-        var line = data
-        line.append(0x0A)
-        if line.count > WorkerContract.maxFrameBytes { return }
-        queue.async { [handle = handle, line] in
-            try? handle?.write(contentsOf: line)
+    func write(_ makeFrame: @escaping @Sendable () -> [String: Any]) {
+        queue.async { [handle, onWriteFailure] in
+            guard var line = try? JSONSerialization.data(withJSONObject: makeFrame(), options: [.sortedKeys]) else { return }
+            line.append(0x0A)
+            guard line.count <= WorkerContract.maxFrameBytes else { return }
+            do {
+                try handle?.write(contentsOf: line)
+            } catch {
+                onWriteFailure?()
+            }
         }
     }
 
@@ -346,14 +404,20 @@ actor WorkerManager {
     private var shuttingDown = false
     private var handshakeWaiters: [String: (UUID?, CheckedContinuation<Void, Error>)] = [:]
     private var teardownTask: Task<Void, Never>?
+    typealias PrepareDispatch = @MainActor @Sendable (WorkerInstance, String) throws -> () -> Void
     /// Queued entries hold no physical slot or transport watchdog.
     private struct AdmissionWaiter {
         let entry: PendingRequest
         let waitDeadline: ContinuousClock.Instant
-        let isReplay: Bool
-        let dispatch: @Sendable (WorkerInstance, String) -> Void
+        let replayWakeup: Task<Void, Never>?
+        let replayError: GatewayError?
+        let prepare: PrepareDispatch
+
+        var isReplay: Bool { replayWakeup != nil }
     }
     private var admissionWaiters: [AdmissionWaiter] = []
+    /// One reservation at a time awaits credential validation and writer handoff.
+    private var admitting: AdmissionWaiter?
     private struct RateLimit {
         let cooldownEnds: ContinuousClock.Instant
         let serializedUntil: ContinuousClock.Instant
@@ -393,16 +457,15 @@ actor WorkerManager {
 
     // MARK: Operations
 
-    /// Runs `dispatch` against a ready instance and awaits one terminal
-    /// event, honoring Swift-task cancellation: the cancel frame is sent,
-    /// the caller resumes immediately, and the registry entry drains until
-    /// its terminal releases the physical slot.
+    /// Runs an operation against a ready instance and awaits one terminal
+    /// event, honoring Swift-task cancellation. The caller resumes
+    /// immediately. Only a sent operation needs a cancel frame and drain.
     func perform(
         owner: UUID? = nil,
         route: GLMRoute? = nil,
         isTranslation: Bool = false,
         replayDeadline: ContinuousClock.Instant? = nil,
-        _ dispatch: @escaping @Sendable (WorkerInstance, String) -> Void
+        _ prepare: @escaping PrepareDispatch
     ) async throws -> WireTerminal {
         let requestID = UUID().uuidString.lowercased()
         let entry = PendingRequest(requestID: requestID, owner: owner, route: route, isTranslation: isTranslation)
@@ -414,9 +477,19 @@ actor WorkerManager {
             guard case .ready(let current) = state, current.id == instance.id else {
                 throw GatewayError(code: .workerDied, isLocal: true)
             }
+            let replayWakeup = replayDeadline.map { deadline in
+                Task { [weak self] in
+                    do {
+                        try await Task.sleep(until: deadline, clock: .continuous)
+                    } catch {
+                        return
+                    }
+                    await self?.reconsiderAdmission()
+                }
+            }
             admissionWaiters.append(AdmissionWaiter(
                 entry: entry, waitDeadline: replayDeadline ?? (ContinuousClock.now + WorkerContract.glmAutomaticWaitBudget),
-                isReplay: replayDeadline != nil, dispatch: dispatch
+                replayWakeup: replayWakeup, replayError: route.flatMap { rateLimits[$0]?.error }, prepare: prepare
             ))
             admitWaiting(instance: instance)
             return try await entry.awaitTerminal()
@@ -428,7 +501,11 @@ actor WorkerManager {
 
     private func routeBlocks(_ entry: PendingRequest, in instance: WorkerInstance, now: ContinuousClock.Instant) -> Bool {
         guard let route = entry.route, let limit = rateLimits[route], now < limit.serializedUntil else { return false }
-        return now < limit.cooldownEnds || instance.pendingEntries.contains { $0.route == route }
+        return now < limit.cooldownEnds || hasSentOperation(on: route, in: instance)
+    }
+
+    private func hasSentOperation(on route: GLMRoute, in instance: WorkerInstance) -> Bool {
+        instance.pendingEntries.contains { $0.route == route && $0.wasSent }
     }
 
     private func canAdmit(_ entry: PendingRequest, in instance: WorkerInstance, now: ContinuousClock.Instant) -> Bool {
@@ -437,42 +514,85 @@ actor WorkerManager {
         return instance.pendingEntries.lazy.filter { $0.owner == owner }.count < maxRequestsPerOwner
     }
 
-    /// Select and register each operation atomically, skipping cooled routes.
+    /// Reserve the next slot, skipping cooled routes. Register before the
+    /// handoff so even an immediate worker reply has a correlation entry.
     private func admitWaiting(instance: WorkerInstance) {
         let now = ContinuousClock.now
         admissionWaiters.removeAll { waiter in
             let entry = waiter.entry
-            guard let route = entry.route, let limit = rateLimits[route],
-                  (now < limit.cooldownEnds && limit.cooldownEnds > waiter.waitDeadline) ||
-                  (!entry.isTranslation && routeBlocks(entry, in: instance, now: now)) else { return false }
-            var error = limit.error
-            error.isLocal = true
-            entry.finish(terminal: .failure(error))
+            let limit = entry.route.flatMap { rateLimits[$0] }
+            let exceedsBudget = limit.map { now < $0.cooldownEnds && $0.cooldownEnds > waiter.waitDeadline } ?? false
+            let expiredReplay = waiter.isReplay && now >= waiter.waitDeadline
+            let blockedAlignment = !entry.isTranslation && routeBlocks(entry, in: instance, now: now)
+            guard exceedsBudget || expiredReplay || blockedAlignment else { return false }
+            rejectRateLimited(waiter, limit: limit)
             return true
         }
-        while instance.physicalSlotsInUse < expectedMaxInflight {
-            let translation = admissionWaiters.firstIndex {
-                $0.entry.owner != nil && canAdmit($0.entry, in: instance, now: now)
-            }
-            let alignment = admissionWaiters.firstIndex {
-                $0.entry.owner == nil && canAdmit($0.entry, in: instance, now: now)
-            }
-            guard var chosen = lastAdmissionWasTranslation ? (alignment ?? translation) : (translation ?? alignment) else { return }
-            if admissionWaiters[chosen].entry.isTranslation, let route = admissionWaiters[chosen].entry.route,
-               let replay = admissionWaiters.firstIndex(where: {
-                   $0.isReplay && $0.entry.route == route && canAdmit($0.entry, in: instance, now: now)
-               }) {
-                chosen = replay
-            }
-            let waiter = admissionWaiters.remove(at: chosen)
-            let entry = waiter.entry
-            entry.dispatchIfActive {
-                instance.register(entry: entry)
-                lastAdmissionWasTranslation = entry.owner != nil
-                waiter.dispatch(instance, entry.requestID)
-                startWatchdog(instance: instance, requestID: entry.requestID)
-            }
+        guard admitting == nil, instance.physicalSlotsInUse < expectedMaxInflight else { return }
+        let translation = admissionWaiters.firstIndex {
+            $0.entry.owner != nil && canAdmit($0.entry, in: instance, now: now)
         }
+        let alignment = admissionWaiters.firstIndex {
+            $0.entry.owner == nil && canAdmit($0.entry, in: instance, now: now)
+        }
+        guard var chosen = lastAdmissionWasTranslation ? (alignment ?? translation) : (translation ?? alignment) else { return }
+        if admissionWaiters[chosen].entry.isTranslation, let route = admissionWaiters[chosen].entry.route,
+           let replay = admissionWaiters.firstIndex(where: {
+               $0.isReplay && $0.entry.route == route && canAdmit($0.entry, in: instance, now: now)
+           }) {
+            chosen = replay
+        }
+        let waiter = admissionWaiters.remove(at: chosen)
+        let entry = waiter.entry
+        admitting = waiter
+        instance.register(entry: entry)
+        Task {
+            let outcome = await MainActor.run {
+                entry.dispatchIfActive(deadline: waiter.isReplay ? waiter.waitDeadline : nil) {
+                    try waiter.prepare(instance, entry.requestID)
+                }
+            }
+            completeAdmission(waiter, to: instance, outcome: outcome)
+        }
+    }
+
+    private func completeAdmission(_ waiter: AdmissionWaiter, to instance: WorkerInstance, outcome: DispatchOutcome) {
+        guard case .ready(let current) = state, current.id == instance.id else { return }
+        admitting = nil
+        let entry = waiter.entry
+        switch outcome {
+        case .sent(let at):
+            waiter.replayWakeup?.cancel()
+            lastAdmissionWasTranslation = entry.owner != nil
+            if instance.entry(for: entry.requestID) != nil {
+                startWatchdog(instance: instance, requestID: entry.requestID, dispatchedAt: at)
+            }
+        case .deferred:
+            _ = instance.removeEntry(requestID: entry.requestID)
+            if entry.resetDeferredDispatch() {
+                admissionWaiters.insert(waiter, at: 0)
+            } else {
+                waiter.replayWakeup?.cancel()
+            }
+        case .expired:
+            _ = instance.removeEntry(requestID: entry.requestID)
+            rejectRateLimited(waiter, limit: entry.route.flatMap { rateLimits[$0] })
+        case .inactive:
+            _ = instance.removeEntry(requestID: entry.requestID)
+            waiter.replayWakeup?.cancel()
+        case .failed(let error):
+            _ = instance.removeEntry(requestID: entry.requestID)
+            waiter.replayWakeup?.cancel()
+            entry.finish(terminal: .failure(error))
+        }
+        admitWaiting(instance: instance)
+    }
+
+    private func rejectRateLimited(_ waiter: AdmissionWaiter, limit: RateLimit?) {
+        waiter.replayWakeup?.cancel()
+        var error = limit?.error ?? waiter.replayError ?? GatewayError(code: .rateLimited)
+        error.isLocal = true
+        waiter.entry.finish(terminal: .failure(error))
     }
 
     private func recordRateLimit(for entry: PendingRequest, error: GatewayError) {
@@ -480,12 +600,16 @@ actor WorkerManager {
         let now = ContinuousClock.now
         let cooldownEnds = max(rateLimits[route]?.cooldownEnds ?? now, now + delay)
         let serializedUntil = cooldownEnds + WorkerContract.glmSerializedWindow
+        if let entry = admitting?.entry, entry.route == route,
+           case .ready(let instance) = state, now < cooldownEnds || hasSentOperation(on: route, in: instance) {
+            entry.deferIfUnsent()
+        }
         rateLimits[route]?.wakeup.cancel()
         let wakeup = Task { [weak self] in
             do {
                 try await Task.sleep(until: cooldownEnds, clock: .continuous)
                 try Task.checkCancellation()
-                await self?.admitAfterRateLimitChange()
+                await self?.reconsiderAdmission()
                 try await Task.sleep(until: serializedUntil, clock: .continuous)
                 try Task.checkCancellation()
                 await self?.restoreRateLimit(for: route)
@@ -497,19 +621,21 @@ actor WorkerManager {
                                      error: error, wakeup: wakeup)
     }
 
-    private func admitAfterRateLimitChange() {
+    private func reconsiderAdmission() {
         if case .ready(let instance) = state { admitWaiting(instance: instance) }
     }
 
     private func restoreRateLimit(for route: GLMRoute) {
         guard let limit = rateLimits[route], ContinuousClock.now >= limit.serializedUntil else { return }
         rateLimits[route] = nil
-        admitAfterRateLimitChange()
+        reconsiderAdmission()
     }
 
     private func cancelOperation(requestID: String) {
         if let index = admissionWaiters.firstIndex(where: { $0.entry.requestID == requestID }) {
-            admissionWaiters.remove(at: index).entry.cancelFromCaller()
+            let waiter = admissionWaiters.remove(at: index)
+            waiter.replayWakeup?.cancel()
+            waiter.entry.cancelFromCaller()
         }
         if let (_, waiter) = handshakeWaiters.removeValue(forKey: requestID) {
             waiter.resume(throwing: CancellationError())
@@ -525,7 +651,7 @@ actor WorkerManager {
             return // unknown or already-terminal: do nothing
         }
         entry.cancelFromCaller()
-        instance.sendCancel(requestID: requestID)
+        if entry.wasSent { instance.sendCancel(requestID: requestID) }
     }
 
     func shutdown() async {
@@ -570,7 +696,11 @@ actor WorkerManager {
         )
         state = .starting
         do {
-            try instance.launch() // executableMissing / startupFailed
+            try instance.launch { [weak self, instanceID = instance.id] in
+                Task {
+                    await self?.poisonInstance(instanceID, error: GatewayError(code: .workerDied, isLocal: true))
+                }
+            }
         } catch {
             state = .stopped
             throw error
@@ -762,20 +892,11 @@ actor WorkerManager {
         instance: WorkerInstance,
         map: @Sendable ([String: Any]) throws -> PendingOutcome
     ) async {
-        guard let requestID = object["id"] as? String else {
+        guard let requestID = object["id"] as? String,
+              let entry = instance.removeEntry(requestID: requestID) else {
             await poisonInstance(instance.id, error: GatewayError(code: .workerDied, isLocal: true))
             return
         }
-        guard !instance.hasSeenTerminal(requestID: requestID) else {
-            await poisonInstance(instance.id, error: GatewayError(code: .workerDied, isLocal: true))
-            return
-        }
-        guard instance.entry(for: requestID) != nil else {
-            await poisonInstance(instance.id, error: GatewayError(code: .workerDied, isLocal: true))
-            return
-        }
-        instance.markTerminalSeen(requestID: requestID)
-        let entry = instance.removeEntry(requestID: requestID)!
         watchdogTasks[requestID]?.cancel()
         watchdogTasks[requestID] = nil
         let outcome: PendingOutcome
@@ -784,7 +905,7 @@ actor WorkerManager {
         } catch {
             outcome = .failure(GatewayError(code: .invalidOutput))
         }
-        if case .failure(let error) = outcome { recordRateLimit(for: entry, error: error) }
+        if case .failure(let error as GatewayError) = outcome { recordRateLimit(for: entry, error: error) }
         entry.finish(terminal: outcome)
         admitWaiting(instance: instance)
     }
@@ -811,9 +932,10 @@ actor WorkerManager {
 
     // MARK: Watchdog
 
-    private func startWatchdog(instance: WorkerInstance, requestID: String) {
-        watchdogTasks[requestID] = Task { [instanceID = instance.id, timeouts] in
-            try? await Task.sleep(nanoseconds: UInt64(timeouts.watchdog * 1_000_000_000))
+    private func startWatchdog(instance: WorkerInstance, requestID: String, dispatchedAt: ContinuousClock.Instant) {
+        let deadline = dispatchedAt + .seconds(timeouts.watchdog)
+        watchdogTasks[requestID] = Task { [instanceID = instance.id] in
+            try? await Task.sleep(until: deadline, clock: .continuous)
             guard !Task.isCancelled else { return }
             await self.watchdogExpired(instanceID: instanceID, requestID: requestID)
         }
@@ -843,6 +965,9 @@ actor WorkerManager {
     }
 
     private func stop(_ instance: WorkerInstance, error: GatewayError, graceful: Bool) async {
+        admitting?.entry.finish(terminal: .failure(error))
+        admitting?.replayWakeup?.cancel()
+        admitting = nil
         state = .stopping(instance)
         handshakeTimeoutTasks[instance.id]?.cancel()
         handshakeTimeoutTasks[instance.id] = nil
@@ -854,7 +979,10 @@ actor WorkerManager {
         resumeHandshakeWaiters(instanceID: instance.id, error: error)
         let waiting = admissionWaiters
         admissionWaiters = []
-        for waiter in waiting { waiter.entry.finish(terminal: .failure(error)) }
+        for waiter in waiting {
+            waiter.replayWakeup?.cancel()
+            waiter.entry.finish(terminal: .failure(error))
+        }
         if graceful { instance.sendShutdown() }
         let task = Task { await instance.terminateWithEscalation(graceful: graceful) }
         teardownTask = task

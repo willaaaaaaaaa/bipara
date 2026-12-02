@@ -347,9 +347,9 @@ public final class AppRuntime: ObservableObject {
             var preferences = settings.record
             let migrationWasPending = settings.loadFailure?.kind == .migrationPending
             let retained = tab.job.snapshot ?? tab.document.jobSnapshot
-            let forceReplan = retranslate && tab.document.isMarkdown
-                && tab.document.markdownPlan?.planVersion != MarkdownPlan.version
             let replacement = retranslate || (!tab.isDraftDirty && tab.job.state == .completed && overrideBinding == nil)
+            let forceReplan = replacement && tab.document.isMarkdown
+                && tab.document.markdownPlan?.planVersion != MarkdownPlan.version
             guard !replacing.contains(session) else { return }
             if replacement {
                 replacing.insert(session)
@@ -361,8 +361,8 @@ public final class AppRuntime: ObservableObject {
             if tab.isDraftDirty || forceReplan {
                 prepared = try await preparedDraft(tab, direction: tab.draftDirection)
             }
-            var proposed = prepared?.document ?? tab.document
-            let fresh = replacement || retained == nil || !WorkspaceStore.preservesRevision(tab, proposed: proposed)
+            var proposed = prepared?.applying(to: tab, forceReplan: forceReplan) ?? tab.document
+            let fresh = replacement || retained == nil || proposed.sourceRevision != tab.document.sourceRevision
 
             if fresh, proposed.requestedDirection != preferences.translationDirection, !proposed.isMarkdown || !proposed.units.isEmpty {
                 if var candidate = prepared?.document {
@@ -371,10 +371,11 @@ public final class AppRuntime: ObservableObject {
                 } else {
                     prepared = try await preparedDraft(tab, direction: preferences.translationDirection)
                 }
-                proposed = prepared?.document ?? tab.document
+                proposed = prepared?.applying(to: tab, forceReplan: forceReplan) ?? tab.document
             }
             guard let preparedIndex = currentDraft(tab), !closing.contains(session) else { return }
             guard proposed.canUseMarkdownPlan else { throw TranslationCoordinator.CoordinatorError.retiredPromptVersion }
+            let replacesRevision = proposed.sourceRevision != tab.document.sourceRevision
             let currentTab = workspace.tabs[preparedIndex]
             let hasWork = currentTab.job.snapshot != nil || currentTab.document.jobSnapshot != nil || !currentTab.document.translations.isEmpty
             let rebuildingPlan = !currentTab.document.canUseMarkdownPlan
@@ -405,7 +406,7 @@ public final class AppRuntime: ObservableObject {
                 await offerSettings(for: session, title: "Saved model settings need attention.", detail: failure.messageKey)
                 return
             }
-            var snapshot: JobSnapshot
+            let snapshot: JobSnapshot
             var binding: RuntimeModelBinding?
             if let overrideBinding, let retainedSnapshot = retained, !fresh {
                 snapshot = retainedSnapshot
@@ -417,7 +418,7 @@ public final class AppRuntime: ObservableObject {
                     return
                 }
                 snapshot = JobSnapshot(
-                    jobID: UUID(), sourceRevision: tab.document.sourceRevision,
+                    jobID: UUID(), sourceRevision: proposed.sourceRevision,
                     sourceLanguage: direction.0, targetLanguage: direction.1,
                     provider: configuration.provider, model: configuration.modelID,
                     profile: configuration.profile, effort: configuration.effort,
@@ -463,6 +464,11 @@ public final class AppRuntime: ObservableObject {
                 guard await alert("Replace existing translations?", detail: "Retranslating replaces the current translations.",
                                   buttons: ["Retranslate", "Cancel"]) == 0 else { return }
             }
+            if fresh {
+                if replacement { proposed.translations.removeAll() }
+                proposed.recordJob(snapshot)
+                try await Task.detached { [proposed] in try TranslationCoordinator.checkDocumentSize(proposed) }.value
+            }
             try Task.checkCancellation()
             guard let current = currentDraft(tab), !closing.contains(session),
                   workspace.tabs[current].contentGeneration == tab.contentGeneration,
@@ -470,15 +476,19 @@ public final class AppRuntime: ObservableObject {
                   workspace.tabs[current].job.attemptGeneration == tab.job.attemptGeneration else { return }
             if fresh { _ = try dispatchCredential(frozen) }
             if let prepared {
-                let replacesRevision = forceReplan || !WorkspaceStore.preservesRevision(workspace.tabs[current], proposed: prepared.document)
                 workspace.withTab(current) { $0.draftDirection = prepared.document.requestedDirection }
                 try commitDraft(prepared, at: current, forceReplan: forceReplan)
                 if replacement && !replacesRevision { discardTranslations(session) }
-                snapshot.sourceRevision = workspace.tabs[current].document.sourceRevision
             } else if replacement {
                 discardTranslations(session)
             }
-            workspace.withTab(current) { $0.runtimeBinding = frozen }
+            workspace.withTab(current) { tab in
+                if fresh {
+                    tab.document.recordJob(snapshot)
+                    tab.contentGeneration += 1
+                }
+                tab.runtimeBinding = frozen
+            }
             editing.remove(session)
             clearTranslationFailure(for: session)
             if holdsReplacement {
@@ -647,11 +657,14 @@ public final class AppRuntime: ObservableObject {
             guard let i = workspace.index(of: session) else { return true }
             let old = workspace.tabs[i].saveURL
             workspace.withTab(i) { $0.saveURL = DocumentFileService.canonicalURL(url); $0.savedContentGeneration = generation }
-            if let old, DocumentFileService.canonicalURL(old) != DocumentFileService.canonicalURL(url) { await files.releaseDestination(old, ownerSessionID: session) }
+            if let old, !DocumentFileService.sameDestination(old, url) { await files.releaseDestination(old, ownerSessionID: session) }
             return true
         } catch {
-            if let attemptedDestination, workspace.tabs.first(where:{$0.sessionID == session})?.saveURL.map(DocumentFileService.canonicalURL) != DocumentFileService.canonicalURL(attemptedDestination) {
-                await files.releaseDestination(attemptedDestination, ownerSessionID:session)
+            if let attemptedDestination {
+                let savedURL = workspace.tabs.first { $0.sessionID == session }?.saveURL
+                if savedURL.map({ DocumentFileService.sameDestination($0, attemptedDestination) }) != true {
+                    await files.releaseDestination(attemptedDestination, ownerSessionID: session)
+                }
             }
             report(error,fallback:"The document could not be saved. Your unsaved work is still open."); return false
         }
@@ -722,6 +735,7 @@ public final class AppRuntime: ObservableObject {
         draftPlanning.removeValue(forKey: session)?.task.cancel()
         detectedFormats[session] = nil
         clearTranslationFailure(for: session)
+        coordinator.cancel(tabIndex: i, workspace: workspace)
         workspace.closeTab(at: i)
         reading[session] = nil
         editing.remove(session)
@@ -882,6 +896,8 @@ public final class AppRuntime: ObservableObject {
             return String(format: text("Unfinished translation units (%lld): %@. Retry translates only these units."), units.count, numbers.joined(separator: ", "))
         case DocumentFileService.FileError.oversized: return "This document exceeds the 20 MiB file limit. Existing documents were kept."
         case CoreError.inputTooLarge: return "The original exceeds the 1 MiB text limit. Shorten it before applying."
+        case let error as CoreError where error == .mixedWhitespaceBoundary:
+            return "A space is joined to another character at a translation boundary. Edit that passage and try again."
         case CoreError.unsupportedInput where draftFormat != .plainText:
             return "The Markdown cannot be planned within the supported limits. Edit the original or choose Plain Text."
         case let error as GatewayError: return translationFailureMessage(error)

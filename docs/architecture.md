@@ -21,24 +21,26 @@ The bundled process trades additional packaging/signing work for a narrow provid
 
 ```mermaid
 flowchart LR
-    UI[SwiftUI and narrow AppKit bridge] --> Core[Swift document and job logic]
-    Core --> Gateway[PythonModelGateway]
+    UI[Native reader and settings] --> App[AppRuntime and TranslationCoordinator]
+    App --> Core[BiparaCore document and job rules]
+    App --> Gateway[PythonModelGateway]
     Gateway <-->|Local process pipes| Worker[Bundled Python worker]
     Worker --> LC[LangChain prompt and model invocation]
     LC --> API[Responses / Messages / retained Chat Completions APIs]
-    UI --> Files[Local document files and preferences]
-    Gateway --> Keys[macOS Keychain]
+    App --> Files[DocumentFileService]
+    App --> Settings[SettingsStore]
+    Settings --> Keys[macOS Keychain]
 ```
 
 Swift owns source identity, segmentation, whole-document scheduling, task state, validation of native ranges, local files, and UI. Python owns a single model operation: prompt composition, provider call, structured-output validation, and normalized results/errors. There is one authoritative document workflow, not parallel Swift/Python engines.
 
-`ModelGateway` has two operations: translate a bounded batch and analyze a selection against existing translated text. Its real adapter owns child-process/credential details; a fixture adapter supplies deterministic tests. Versioned profiles encapsulate concrete differences in provider parameters and output modes. No planner, tools, agent team, generic plugin platform, message queue, or database is needed.
+`ModelGateway` has two operations: translate a bounded batch and analyze a selection against existing translated text. The app resolves credentials through SettingsStore. The real gateway owns the child process and sends credentials in operation frames after the handshake. Fixture gateways supply deterministic tests. Versioned profiles encapsulate concrete differences in provider parameters and output modes. No planner, tools, agent team, generic plugin platform, message queue, or database is needed.
 
 Global preferences are independent of document state. Jobs retain provider/model/prompt snapshots. Every async result is tied to its tab session, document revision, job/attempt and request. Reading layouts share the same canonical text. Text selection stays in the active pane.
 
 The [model configuration contract](design/model-settings.md) freezes endpoint/effort and local credential bindings in runtime job snapshots. It uses the worker and LangChain boundary, preferences schema 2, pipe protocol 2 and portable document schema 3 with v1/v2 reading compatibility. Supported profiles and prompt versions are explicit runtime contracts; see the linked specifications below.
 
-The app owns the Markdown document and advertises the Markdown prompt through the v2 worker handshake. See [document schema 3](design/document-format.md#schema-3-for-markdown) and the [worker prompt extension](design/worker-protocol.md#markdown-prompt-extension).
+The app owns the Markdown document. The worker advertises its supported prompts in the v2 handshake, and the app verifies them before dispatch. See [document schema 3](design/document-format.md#schema-3-for-markdown) and the [worker prompt extension](design/worker-protocol.md#markdown-prompt-extension).
 
 ## Detailed contracts
 

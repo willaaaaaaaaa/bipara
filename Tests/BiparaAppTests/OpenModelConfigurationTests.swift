@@ -18,6 +18,15 @@ struct OpenModelConfigurationTests {
               vendorLabel: "A new vendor", requestOptions: ModelRequestOptions(), revision: UUID())
     }
 
+    @Test func settingsRejectEmbeddedCRLFInSingleLineFields() throws {
+        var draft = SavedResponsesFixture.record()
+        draft.modelConfigurations[0].displayName = "first\r\nsecond"
+        #expect(throws: SettingsStore.SettingsError.invalidField("display name")) { try SettingsStore.validate(draft) }
+        draft.modelConfigurations[0].displayName = nil
+        draft.modelConfigurations[0].modelID = "first\r\nsecond"
+        #expect(throws: SettingsStore.SettingsError.invalidField("model id")) { try SettingsStore.validate(draft) }
+    }
+
     @Test func arbitraryVendorModelAndAllFourEffortsPersist() throws {
         for effort in ModelEffort.editable {
             let (store, keys, defaults) = setup()

@@ -47,12 +47,12 @@ public struct SettingsView: View {
 
     /// Which configuration editor sheet is open, if any.
     enum EditorKind: Identifiable {
-        case add
+        case add(UUID)
         case edit(ModelConfigurationRecord)
 
         var id: UUID {
             switch self {
-            case .add: return UUID()
+            case .add(let id): return id
             case .edit(let record): return record.id
             }
         }
@@ -261,7 +261,7 @@ public struct SettingsView: View {
             }.accessibilityElement(children: .contain).accessibilityIdentifier("settings.models.list")
         }
         HStack {
-            Button(t("Add")) { sheet = .editor(.add) }.accessibilityIdentifier("settings.models.add")
+            Button(t("Add")) { sheet = .editor(.add(UUID())) }.accessibilityIdentifier("settings.models.add")
             Button(t("Edit")) {
                 if let id = selectedConfigurationID,
                    let existing = store.draft.modelConfigurations.first(where: { $0.id == id }) {
@@ -715,10 +715,10 @@ struct ConfigurationSheet: View, Identifiable {
         let trimmedName = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !modelID.isEmpty,
               modelID == modelID.trimmingCharacters(in: .whitespacesAndNewlines),
-              modelID.utf8.count <= 256, !modelID.contains("\n"), !modelID.contains("\r") else {
+              modelID.utf8.count <= 256, !modelID.containsCRorLF else {
             error = "Enter the actual model ID (trimmed, at most 256 UTF-8 bytes)."; return
         }
-        guard trimmedName.unicodeScalars.count <= 128, !trimmedName.contains("\n"), !trimmedName.contains("\r") else {
+        guard trimmedName.unicodeScalars.count <= 128, !trimmedName.containsCRorLF else {
             error = "The display name must be a single line of at most 128 characters."; return
         }
         guard case .success(let canonical) = CanonicalBaseURL.canonicalize(baseURL) else {

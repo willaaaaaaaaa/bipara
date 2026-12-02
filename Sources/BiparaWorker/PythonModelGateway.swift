@@ -33,6 +33,17 @@ public final class PythonModelGateway: ModelGateway, @unchecked Sendable {
         _ request: TranslateBatchRequest,
         configuration: ModelConfiguration
     ) async throws -> TranslateBatchResult {
+        try ModelCredentials.validateKey(configuration.apiKey, for: configuration.requestOptions)
+        return try await translateBatch(request, configuration: configuration) {
+            ModelCredentials(apiKey: configuration.apiKey, headers: configuration.secretHeaders)
+        }
+    }
+
+    public func translateBatch(
+        _ request: TranslateBatchRequest,
+        configuration: ModelConfiguration,
+        resolveCredentials: @escaping ModelCredentialResolver
+    ) async throws -> TranslateBatchResult {
         try Self.validate(configuration)
         let input: [String: Any] = [
             "source_language": request.sourceLanguage.rawValue, "target_language": request.targetLanguage.rawValue,
@@ -57,7 +68,9 @@ public final class PythonModelGateway: ModelGateway, @unchecked Sendable {
             owner: request.ownerSessionID, route: GLMRoute(configuration),
             isTranslation: true, replayDeadline: request.rateLimitReplayDeadline
         ) { instance, requestID in
-            instance.sendTranslate(request, configuration: configuration, requestID: requestID)
+            let resolved = configuration.withCredentials(try resolveCredentials())
+            try ModelCredentials.validateKey(resolved.apiKey, for: resolved.requestOptions)
+            return { instance.sendTranslate(request, configuration: resolved, requestID: requestID) }
         })
         return try Self.mapTranslate(payload, requestedUnits: request.units, configuration: configuration,
                                      promptVersion: request.promptVersion)
@@ -67,6 +80,7 @@ public final class PythonModelGateway: ModelGateway, @unchecked Sendable {
         _ request: AlignSelectionRequest,
         configuration: ModelConfiguration
     ) async throws -> AlignSelectionResult {
+        try ModelCredentials.validateKey(configuration.apiKey, for: configuration.requestOptions)
         try Self.validate(configuration)
         let input: [String: Any] = ["reading_text": request.readingText, "counterpart_text": request.counterpartText,
             "selection": ["before": request.before, "text": request.selectedText, "after": request.after]]
@@ -77,7 +91,7 @@ public final class PythonModelGateway: ModelGateway, @unchecked Sendable {
             throw GatewayError(code: .invalidRequest, isLocal: true)
         }
         let payload = try Self.wirePayload(try await manager.perform(route: GLMRoute(configuration)) { instance, requestID in
-            instance.sendAlign(request, configuration: configuration, requestID: requestID)
+            { instance.sendAlign(request, configuration: configuration, requestID: requestID) }
         })
         return try Self.mapAlign(payload, configuration: configuration, counterpart: request.counterpartText)
     }
@@ -89,8 +103,7 @@ public final class PythonModelGateway: ModelGateway, @unchecked Sendable {
     }
 
     private static func validate(_ configuration: ModelConfiguration) throws {
-        guard !configuration.apiKey.isEmpty || configuration.requestOptions?.authentication == ModelAuthentication.none else { throw GatewayError(code: .missingCredential, isLocal: true) }
-        guard configuration.apiKey.utf8.count <= 4096, !configuration.model.isEmpty,
+        guard !configuration.model.isEmpty,
               configuration.model == configuration.model.trimmingCharacters(in: .whitespacesAndNewlines),
               configuration.model.utf8.count <= 256,
               WorkerContract.accepts(provider: configuration.provider, profile: configuration.profile) else {

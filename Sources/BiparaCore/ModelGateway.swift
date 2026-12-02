@@ -13,6 +13,15 @@ public protocol ModelGateway: Sendable {
         configuration: ModelConfiguration
     ) async throws -> TranslateBatchResult
 
+    /// Resolve the credential when a translation is ready to enter its
+    /// transport. The production adapter hands it off in the same main-actor
+    /// turn, serialized with committed settings changes.
+    func translateBatch(
+        _ request: TranslateBatchRequest,
+        configuration: ModelConfiguration,
+        resolveCredentials: @escaping ModelCredentialResolver
+    ) async throws -> TranslateBatchResult
+
     /// Analyze a committed selection against the existing counterpart
     /// translation. Uses the document's job snapshot configuration.
     func alignSelection(
@@ -25,9 +34,44 @@ public protocol ModelGateway: Sendable {
     func shutdown() async
 }
 
-/// Provider/model/profile/effort plus the canonical endpoint and the
-/// credential for one dispatch. The app layer reads the key from
-/// Keychain per dispatched operation; the gateway never stores it.
+public typealias ModelCredentialResolver = @MainActor @Sendable () throws -> ModelCredentials
+
+public struct ModelCredentials: Codable, Sendable {
+    public let apiKey: String
+    public let headers: [String: String]
+
+    public init(apiKey: String, headers: [String: String] = [:]) {
+        self.apiKey = apiKey
+        self.headers = headers
+    }
+
+    package static func validateKey(_ key: String, for options: ModelRequestOptions?) throws {
+        guard !key.isEmpty || options?.authentication == ModelAuthentication.none else {
+            throw GatewayError(code: .missingCredential, isLocal: true)
+        }
+        guard key.utf8.count <= 4096 else { throw GatewayError(code: .invalidRequest, isLocal: true) }
+    }
+}
+
+public extension ModelGateway {
+    // Immediate adapters (for example, in-memory fixtures) have no transport queue.
+    func translateBatch(
+        _ request: TranslateBatchRequest,
+        configuration: ModelConfiguration,
+        resolveCredentials: @escaping ModelCredentialResolver
+    ) async throws -> TranslateBatchResult {
+        try Task.checkCancellation()
+        let resolved = try await MainActor.run {
+            try Task.checkCancellation()
+            return configuration.withCredentials(try resolveCredentials())
+        }
+        try Task.checkCancellation()
+        return try await translateBatch(request, configuration: resolved)
+    }
+}
+
+/// Frozen model parameters and endpoint. The app supplies credentials
+/// through its per-dispatch resolver; immediate callers can supply them here.
 public struct ModelConfiguration: Sendable, Equatable {
     public var provider: String
     public var model: String
@@ -46,7 +90,7 @@ public struct ModelConfiguration: Sendable, Equatable {
         profile: String,
         baseURL: String,
         effort: ModelEffort,
-        apiKey: String,
+        apiKey: String = "",
         configurationID: UUID? = nil,
         requestOptions: ModelRequestOptions? = nil,
         secretHeaders: [String: String] = [:]
@@ -60,6 +104,13 @@ public struct ModelConfiguration: Sendable, Equatable {
         self.configurationID = configurationID
         self.requestOptions = requestOptions
         self.secretHeaders = secretHeaders
+    }
+
+    package func withCredentials(_ credentials: ModelCredentials) -> Self {
+        var resolved = self
+        resolved.apiKey = credentials.apiKey
+        resolved.secretHeaders = credentials.headers
+        return resolved
     }
 }
 
@@ -238,7 +289,7 @@ public struct GatewayError: Error, Sendable, Equatable {
         case watchdogExpired
         case shuttingDown
         /// Local missing/deleted/changed model configuration: the saved
-        /// entry no longer exists at the snapshot Base URL. Raised before
+        /// entry no longer exists with the snapshot credential binding. Raised before
         /// worker dispatch, never a Python wire error.
         case configurationUnavailable = "configuration_unavailable"
     }
