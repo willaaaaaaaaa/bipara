@@ -59,6 +59,119 @@ struct OpenSourceSafetyTests {
         #expect(app.workspace.activeTab?.isDirty == true)
     }
 
+    @Test(arguments: [false, true])
+    func closeReviewsAFileOpenedDuringAnotherTabsPrompt(quitting: Bool) async throws {
+        let defaults = UserDefaults(suiteName: "dev.bipara.test.\(UUID())")!
+        let app = AppRuntime(gateway: ScriptedGateway(), keychain: FaultCredentials(), defaults: defaults)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).txt")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Data("Arriving document".utf8).write(to: url)
+        try app.workspace.newTab(source: "Original document")
+        var reviewed: [String] = []
+        app.alertHandler = { _, title, _ in
+            reviewed.append(title)
+            if reviewed.count == 1 {
+                await app.open(url)
+                return 1
+            }
+            return 2
+        }
+
+        let approved = quitting ? await app.prepareToQuit() : await app.closeAll()
+        #expect(!approved)
+        #expect(reviewed == ["Original document", url.deletingPathExtension().lastPathComponent])
+        let tab = try #require(app.workspace.activeTab)
+        #expect(tab.document.source == "Arriving document")
+        #expect(tab.isDirty)
+        app.newTab()
+        let index = try #require(app.workspace.activeTabIndex)
+        app.workspace.withTab(index) { $0.draftText = "After cancelling" }
+        #expect(app.workspace.activeTab?.draftText == "After cancelling")
+        await app.open(url)
+        #expect(app.workspace.tabs.count == 3)
+    }
+
+    @Test(arguments: [false, true])
+    func closeIsVetoedWhileChoosingFilesAndReviewsAllAcceptedURLs(quitting: Bool) async throws {
+        let defaults = UserDefaults(suiteName: "dev.bipara.test.\(UUID())")!
+        let app = AppRuntime(gateway: ScriptedGateway(), keychain: FaultCredentials(), defaults: defaults)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let urls = ["First", "Second"].map { folder.appendingPathComponent($0 + ".txt") }
+        for url in urls { try Data("Imported document".utf8).write(to: url) }
+
+        var selection: (@MainActor ([URL]) -> Void)?
+        app.chooseFiles { selection = $0 }
+        try await appWaitUntil { selection != nil }
+        let finish = try #require(selection)
+        var approved: Bool?
+        let closing = Task { approved = quitting ? await app.prepareToQuit() : await app.closeAll() }
+        do { try await appWaitUntil { approved != nil } }
+        catch {
+            finish([])
+            await closing.value
+            Issue.record("Close waited for an unconfirmed file selection.")
+            return
+        }
+        #expect(approved == false)
+
+        var reviewed: [String] = []
+        app.alertHandler = { _, title, _ in reviewed.append(title); return 1 }
+        finish(urls)
+        let retry = quitting ? await app.prepareToQuit() : await app.closeAll()
+        #expect(retry)
+        #expect(reviewed == ["First", "Second"])
+        #expect(app.workspace.isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func fileChooserIsSuppressedUntilCloseReviewIsCancelled(quitting: Bool) async throws {
+        let defaults = UserDefaults(suiteName: "dev.bipara.test.\(UUID())")!
+        let app = AppRuntime(gateway: ScriptedGateway(), keychain: FaultCredentials(), defaults: defaults)
+        try app.workspace.newTab(source: "Document under review")
+        var presented: [String] = []
+        app.alertHandler = { _, _, _ in
+            app.chooseFiles { finish in presented.append("during review"); finish([]) }
+            return 2
+        }
+        let approved = quitting ? await app.prepareToQuit() : await app.closeAll()
+        #expect(!approved)
+        app.chooseFiles { finish in presented.append("after cancellation"); finish([]) }
+        try await appWaitUntil { presented.contains("after cancellation") }
+        #expect(presented == ["after cancellation"])
+    }
+
+    @Test func quitWaitsForAnOpenRequestReceivedBeforeThereAreAnyTabs() async throws {
+        let defaults = UserDefaults(suiteName: "dev.bipara.test.\(UUID())")!
+        let app = AppRuntime(gateway: ScriptedGateway(), keychain: FaultCredentials(), defaults: defaults)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).md")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Data("# Document in transit".utf8).write(to: url)
+        var reviews = 0
+        app.alertHandler = { _, _, _ in reviews += 1; return 2 }
+        app.requestOpen(url)
+        #expect(app.workspace.isEmpty)
+
+        #expect(!(await app.prepareToQuit()))
+        #expect(reviews == 1)
+        #expect(app.workspace.activeTab?.document.source == "# Document in transit")
+    }
+
+    @Test(arguments: [false, true])
+    func onlyQuitApprovalStopsNewDocuments(quitting: Bool) async throws {
+        let defaults = UserDefaults(suiteName: "dev.bipara.test.\(UUID())")!
+        let app = AppRuntime(gateway: ScriptedGateway(), keychain: FaultCredentials(), defaults: defaults)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).txt")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Data("Later import".utf8).write(to: url)
+        let approved = quitting ? await app.prepareToQuit() : await app.closeAll()
+        #expect(approved)
+        app.newTab()
+        await app.open(url)
+        #expect(app.workspace.tabs.count == (quitting ? 0 : 2))
+    }
+
     @Test func externalRevisionCannotOverflowOnEdit() throws {
         let workspace = WorkspaceStore()
         try workspace.newTab()

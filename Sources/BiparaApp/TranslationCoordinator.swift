@@ -241,6 +241,8 @@ public final class TranslationCoordinator: ObservableObject {
         @MainActor final class BatchSchedule {
             var batches: [TranslationBatch]
             var firstFailure: (any Error)?
+            var interruption: WorkerQueueInterruption?
+            var dispatchError: (any Error)? { firstFailure ?? interruption }
             var rejections: [MarkdownRejection] = []
             let originalCount: Int
 
@@ -261,6 +263,7 @@ public final class TranslationCoordinator: ObservableObject {
             }
         }
 
+        let sendBatch = gateway.beginTranslationAttempt()
         let schedule = BatchSchedule(batches: initialBatches)
         let maxInFlight = max(1, WorkerContract.translationBatchesPerSession)
         var cancelledByUser = false
@@ -270,7 +273,7 @@ public final class TranslationCoordinator: ObservableObject {
             var inFlight = 0
 
             @MainActor func canStartMore() -> Bool {
-                guard inFlight < maxInFlight, schedule.firstFailure == nil, !cancelledByUser, !abandoned,
+                guard inFlight < maxInFlight, schedule.dispatchError == nil, !cancelledByUser, !abandoned,
                       let i = owner.index(in: workspace) else { return false }
                 return !workspace.tabs[i].job.queuedBatchIDs.isEmpty
             }
@@ -369,12 +372,12 @@ public final class TranslationCoordinator: ObservableObject {
                 )
                 let unitIDs = batch.unitIDs
                 inFlight += 1
-                group.addTask { [gateway = self.gateway, request] in
+                group.addTask { [request] in
                     do {
-                        let result = try await gateway.translateBatch(request, configuration: configuration) {
+                        let result = try await sendBatch(request, configuration) {
                             guard let current = owner.index(in: workspace),
                                   workspace.tabs[current].job.activeBatchIDs.contains(batchID) else { throw CancellationError() }
-                            if let failure = schedule.firstFailure { throw failure }
+                            if let failure = schedule.dispatchError { throw failure }
                             do {
                                 let credentials = try ModelCredentials.decode(credential(binding))
                                 try ModelCredentials.validateKey(credentials.apiKey, for: binding.requestOptions)
@@ -426,12 +429,14 @@ public final class TranslationCoordinator: ObservableObject {
                         abandoned = true
                         return
                     }
-                    if let gatewayError = error as? GatewayError {
+                    if let interruption = error as? WorkerQueueInterruption {
+                        schedule.interruption = interruption
+                    } else if let gatewayError = error as? GatewayError {
                         if schedule.firstFailure == nil, !cancelledByUser, !abandoned, !Task.isCancelled,
                            let delay = gatewayError.glmCooldown(provider: resolved.provider),
                            delay <= WorkerContract.glmAutomaticWaitBudget,
                            replayedBatches.insert(batchID).inserted {
-                            startNext(group: &group, replayBatchID: batchID)
+                            if schedule.interruption == nil { startNext(group: &group, replayBatchID: batchID) }
                         } else if !handleUnitFailure(batchID, gatewayError) {
                             failBatch(batchID, gatewayError)
                         }
@@ -465,13 +470,27 @@ public final class TranslationCoordinator: ObservableObject {
         }
         if cancelledByUser { throw CancellationError() }
         guard let index = owner.index(in: workspace) else { return }
+        if let interruption = schedule.interruption {
+            workspace.withTab(index) { tab in
+                // Interrupted batches still have their coordinator reservations. A missing
+                // unit outside the outstanding batches already exhausted its recovery.
+                let outstanding = (tab.job.queuedBatchIDs + tab.job.activeBatchIDs).flatMap { schedule.batches[$0].unitIDs }
+                if schedule.firstFailure == nil, schedule.rejections.isEmpty,
+                   tab.job.completedUnitIDs.union(outstanding).count == tab.job.totalNonblankUnits {
+                    _ = tab.job.apply(.workerFailed)
+                } else {
+                    for batchID in tab.job.activeBatchIDs { _ = tab.job.apply(.batchFailed(batchID: batchID)) }
+                }
+            }
+            if workspace.tabs[index].job.state == .paused { throw interruption.cause }
+        }
         if schedule.rejections.isEmpty, let firstFailure = schedule.firstFailure { throw firstFailure }
         if !schedule.rejections.isEmpty || workspace.tabs[index].job.state == .failed {
             let completed = workspace.tabs[index].job.completedUnitIDs
             let missing = IndexSet(original.units.enumerated().compactMap { completed.contains($0.element.id) ? nil : $0.offset + 1 })
             guard !schedule.rejections.isEmpty else { throw CoordinatorError.incompleteUnits(missing) }
             let units = schedule.rejections.sorted { $0.passage.unitNumber < $1.passage.unitNumber }
-            let otherFailure = schedule.firstFailure ?? (missing.count > units.count ? CoordinatorError.incompleteUnits(missing) : nil)
+            let otherFailure = schedule.firstFailure ?? schedule.interruption?.cause ?? (missing.count > units.count ? CoordinatorError.incompleteUnits(missing) : nil)
             throw MarkdownRejections(units: units, otherFailure: otherFailure)
         }
     }

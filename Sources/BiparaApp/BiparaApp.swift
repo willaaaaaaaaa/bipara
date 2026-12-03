@@ -51,7 +51,7 @@ struct BiparaApp: App {
         Window("Bipara",id:"main"){
             WorkspaceView(runtime:runtime)
                 .onAppear{delegate.runtime=runtime;NSApp.activate(ignoringOtherApps:true)}
-                .onOpenURL{url in Task{await runtime.open(url)}}
+                .onOpenURL { url in runtime.requestOpen(url) }
         }.defaultSize(width:1000,height:720).commands{AppCommands(runtime:runtime)}
         // The settings surface is a dedicated native window (not the
         // automatic `Settings` scene): on this OS the scene installs its

@@ -273,6 +273,7 @@ public final class SettingsStore: ObservableObject {
             // not an explicit Settings edit — a later toolbar selection of
             // an entry the draft still contains refreshes the field.
             draft.defaultModelConfigurationID = nil
+            hasDraftModelSelection = false
         } else if !hasDraftModelSelection {
             draft.defaultModelConfigurationID = id
         }
