@@ -29,6 +29,13 @@ public final class PythonModelGateway: ModelGateway, @unchecked Sendable {
         )
     }
 
+    public func beginTranslationAttempt() -> TranslationBatchSender {
+        let attempt = WorkerAttempt()
+        return { request, configuration, resolve in
+            try await self.translateBatch(request, configuration: configuration, attempt: attempt, resolveCredentials: resolve)
+        }
+    }
+
     public func translateBatch(
         _ request: TranslateBatchRequest,
         configuration: ModelConfiguration
@@ -42,6 +49,15 @@ public final class PythonModelGateway: ModelGateway, @unchecked Sendable {
     public func translateBatch(
         _ request: TranslateBatchRequest,
         configuration: ModelConfiguration,
+        resolveCredentials: @escaping ModelCredentialResolver
+    ) async throws -> TranslateBatchResult {
+        try await translateBatch(request, configuration: configuration, attempt: nil, resolveCredentials: resolveCredentials)
+    }
+
+    private func translateBatch(
+        _ request: TranslateBatchRequest,
+        configuration: ModelConfiguration,
+        attempt: WorkerAttempt?,
         resolveCredentials: @escaping ModelCredentialResolver
     ) async throws -> TranslateBatchResult {
         try Self.validate(configuration)
@@ -66,7 +82,7 @@ public final class PythonModelGateway: ModelGateway, @unchecked Sendable {
               try JSONSerialization.data(withJSONObject: input, options: markdown ? [.withoutEscapingSlashes] : []).count <= WorkerContract.maxInputJSONBytes else { throw GatewayError(code: .invalidRequest, isLocal: true) }
         let payload = try Self.wirePayload(try await manager.perform(
             owner: request.ownerSessionID, route: GLMRoute(configuration),
-            isTranslation: true, replayDeadline: request.rateLimitReplayDeadline
+            isTranslation: true, attempt: attempt, replayDeadline: request.rateLimitReplayDeadline
         ) { instance, requestID in
             let resolved = configuration.withCredentials(try resolveCredentials())
             try ModelCredentials.validateKey(resolved.apiKey, for: resolved.requestOptions)

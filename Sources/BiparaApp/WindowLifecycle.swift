@@ -25,7 +25,11 @@ struct WindowLifecycle: NSViewRepresentable {
             original?.windowDidResignKey?(notification)
         }
         func windowShouldClose(_ sender:NSWindow)->Bool {
-            if approved {approved=false;return original?.windowShouldClose?(sender) ?? true}
+            if approved {
+                approved = false
+                guard settings ? !runtime.settings.hasDraftChanges : runtime.canCloseReadingWindow else { return false }
+                return original?.windowShouldClose?(sender) ?? true
+            }
             guard !reviewing else{return false}
             reviewing=true
             Task {

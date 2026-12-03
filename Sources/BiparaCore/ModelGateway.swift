@@ -5,6 +5,9 @@ import Foundation
 /// adapter supplies deterministic tests. Neither exposes `Process`, JSON
 /// dictionaries, or LangChain objects to document logic.
 public protocol ModelGateway: Sendable {
+    /// All batches and automatic replays in one user-initiated attempt share this sender.
+    func beginTranslationAttempt() -> TranslationBatchSender
+
     /// Translate one bounded batch of units. Cancelling the calling task
     /// sends protocol cancellation; the caller resumes with
     /// `CancellationError` while the physical operation drains.
@@ -34,6 +37,10 @@ public protocol ModelGateway: Sendable {
     func shutdown() async
 }
 
+public typealias TranslationBatchSender = @Sendable (
+    TranslateBatchRequest, ModelConfiguration, @escaping ModelCredentialResolver
+) async throws -> TranslateBatchResult
+
 public typealias ModelCredentialResolver = @MainActor @Sendable () throws -> ModelCredentials
 
 public struct ModelCredentials: Codable, Sendable {
@@ -54,6 +61,10 @@ public struct ModelCredentials: Codable, Sendable {
 }
 
 public extension ModelGateway {
+    func beginTranslationAttempt() -> TranslationBatchSender {
+        translateBatch(_:configuration:resolveCredentials:)
+    }
+
     // Immediate adapters (for example, in-memory fixtures) have no transport queue.
     func translateBatch(
         _ request: TranslateBatchRequest,
@@ -261,6 +272,12 @@ public struct GatewayMeta: Sendable, Equatable {
     }
 }
 
+/// A ready worker was lost before this translation was handed to its writer.
+package struct WorkerQueueInterruption: Error {
+    package let cause: GatewayError
+    package init(cause: GatewayError) { self.cause = cause }
+}
+
 /// Typed gateway failures. Codes mirror the worker protocol's error table
 /// plus the local lifecycle failures the design assigns to the adapter.
 public struct GatewayError: Error, Sendable, Equatable {
@@ -331,7 +348,7 @@ public struct GatewayError: Error, Sendable, Equatable {
     }
     /// Milliseconds after which a retry may be enabled; nil when unknown.
     public var retryAfterMS: Int?
-    /// True when the physical operation never reached the worker.
+    /// True for locally reported failures, including transport loss after dispatch.
     public var isLocal: Bool
 
     public init(

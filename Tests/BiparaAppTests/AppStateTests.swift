@@ -92,33 +92,34 @@ struct SettingsStoreTests {
         #expect(store.draft.defaultModelConfigurationID == second)
     }
 
-    @Test func toolbarSelectionOfDraftDeletedEntryRequiresReplacementUntilRefresh() throws {
+    @Test(arguments: [false, true])
+    func toolbarSelectionOfDraftDeletedEntryRequiresReplacementUntilRefresh(explicitSelection: Bool) throws {
         let defaults = UserDefaults(suiteName: "dev.bipara.test.\(UUID())")!
         let keys = FaultCredentials()
-        let store = SettingsStore(defaults: defaults, keychain: keys, record: SavedResponsesFixture.record())
-        let first = store.record.modelConfigurations[0].id
-        let second = store.record.modelConfigurations[1].id
-        keys.keys[first] = "OLD_FIRST"
-        try store.selectActiveModel(second)
-        // Stage a deletion of the non-active entry, then select that
-        // deleted entry from the toolbar (it is still committed, so the
-        // toolbar legitimately offers it).
-        store.removeConfigurationFromDraft(id: first, replacement: nil)
-        try store.selectActiveModel(first)
-        // The draft loses its active selection and Save demands a
-        // replacement while the field is unset.
+        var record = SavedResponsesFixture.record()
+        var deleted = SavedResponsesFixture.record().modelConfigurations[0]
+        deleted.displayName = "Removed model"
+        record.modelConfigurations.append(deleted)
+        let store = SettingsStore(defaults: defaults, keychain: keys, record: record)
+        let replacement = record.modelConfigurations[1].id
+        keys.keys[deleted.id] = "SYNTHETIC_KEY"
+        store.updateDraft {
+            $0.preferredTranslationDirection = .zhToEn
+            if explicitSelection { $0.defaultModelConfigurationID = replacement }
+        }
+        store.removeConfigurationFromDraft(id: deleted.id, replacement: nil)
+        try store.selectActiveModel(deleted.id)
         #expect(store.draft.defaultModelConfigurationID == nil)
         #expect(throws: SettingsStore.SettingsError.self) { try store.saveDraft() }
-        // The reset was reconciliation output, not an explicit Settings
-        // edit: a later toolbar selection of an entry the draft still
-        // contains refreshes the field and Save succeeds, executing the
-        // staged credential deletion.
-        try store.selectActiveModel(second)
-        #expect(store.draft.defaultModelConfigurationID == second)
+
+        try store.selectActiveModel(replacement)
+        #expect(store.draft.defaultModelConfigurationID == replacement)
         try store.saveDraft()
-        #expect(store.record.defaultModelConfigurationID == second)
-        #expect(store.record.modelConfigurations.map(\.id) == [second])
-        #expect(keys.keys[first] == nil)
+        let saved = SettingsStore(defaults: defaults).record
+        #expect(saved.defaultModelConfigurationID == replacement)
+        #expect(saved.configuration(id: deleted.id) == nil)
+        #expect(saved.translationDirection == .zhToEn)
+        #expect(keys.keys[deleted.id] == nil)
     }
 
     @Test func sameURLProtocolEditCannotReuseOldCredentialOrBinding() throws {

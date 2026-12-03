@@ -4,6 +4,10 @@
 
 ### Fixed
 
+- Quitting or closing the main window reviews documents opened while another document's save prompt is visible.
+- Resuming a paused translation waits for its cancelled requests to finish in the worker. Other tabs can keep translating.
+- If the worker stops, tabs waiting to send their requests pause and keep completed translations. Tabs that lose an in-flight request show Retry.
+- Settings can save a valid model selected in the toolbar after an earlier toolbar selection was removed from the Settings draft.
 - Saving Settings restores the previous credentials and keeps the draft editable if the preferences write fails.
 - Concurrent Save As actions protect destinations with different letter casing on case-insensitive volumes.
 - Plain-text planning reports whitespace that would split a composed character before saving. Document validation also detects CRLF inside single-line fields and paragraph content.

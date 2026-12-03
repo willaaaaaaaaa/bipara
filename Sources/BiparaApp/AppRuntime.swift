@@ -49,6 +49,9 @@ public final class AppRuntime: ObservableObject {
     private var draftPlanning: [UUID: DraftPlanning] = [:]
     @Published private var detectedFormats: [UUID: (generation: Int, format: ContentFormat)] = [:]
     private var saveTasks: [UUID: (UUID, Task<Bool, Never>)] = [:]
+    private var pendingOpens: [UUID: Task<Void, Never>] = [:]
+    private enum WorkspaceLifecycle { case active, choosingFiles, reviewingClose, quitting }
+    private var workspaceLifecycle: WorkspaceLifecycle = .active
     private var copyTask: Task<Void, Never>?
     private var copyID: UUID?
     @Published private(set) var copyFeedback: CopyFeedback?
@@ -140,6 +143,7 @@ public final class AppRuntime: ObservableObject {
     public var mainWindow: NSWindow? { NSApp.windows.first { ($0.delegate as? WindowLifecycle.Coordinator)?.settings == false } }
 
     public func newTab() {
+        guard workspaceLifecycle != .quitting else { return }
         do { let i = try workspace.newTab(); editing.insert(workspace.tabs[i].sessionID) }
         catch { errorMessage = "This text could not be opened." }
     }
@@ -670,21 +674,55 @@ public final class AppRuntime: ObservableObject {
         }
     }
 
+    // Register the request synchronously so a close review also sees opens that have not read their files yet.
+    @discardableResult
+    private func beginOpen(_ urls: [URL]) -> Task<Void, Never>? {
+        guard workspaceLifecycle != .quitting, !urls.isEmpty else { return nil }
+        let id = UUID()
+        let task = Task {
+            defer { pendingOpens[id] = nil }
+            for url in urls { await openFile(url) }
+        }
+        pendingOpens[id] = task
+        return task
+    }
+
+    func chooseFiles(using present: (@escaping @MainActor ([URL]) -> Void) -> Void) {
+        guard workspaceLifecycle == .active, closing.isEmpty else { return }
+        workspaceLifecycle = .choosingFiles
+        present { urls in
+            self.workspaceLifecycle = .active
+            self.beginOpen(urls)
+        }
+    }
+
     public func openPanel() {
-        Task {
+        chooseFiles { [self] finish in
             let panel = NSOpenPanel()
             panel.allowedContentTypes = [.plainText, Self.markdownType, UTType(filenameExtension: "bipara") ?? .json]
             if let longMarkdownType = UTType(filenameExtension: "markdown"), !panel.allowedContentTypes.contains(longMarkdownType) {
                 panel.allowedContentTypes.append(longMarkdownType)
             }
             panel.allowsMultipleSelection = true
-            guard await present(panel) == .OK else { return }
-            for url in panel.urls { await open(url) }
+            let completion: (NSApplication.ModalResponse) -> Void = { response in
+                finish(response == .OK ? panel.urls : [])
+            }
+            if let window = mainWindow { panel.beginSheetModal(for: window, completionHandler: completion) }
+            else { panel.begin(completionHandler: completion) }
         }
     }
     private static var markdownType: UTType { UTType(filenameExtension: "md") ?? .plainText }
 
+    @discardableResult
+    public func requestOpen(_ url: URL) -> Task<Void, Never>? {
+        beginOpen([url])
+    }
+
     public func open(_ url: URL) async {
+        await requestOpen(url)?.value
+    }
+
+    private func openFile(_ url: URL) async {
         do {
             let ext = url.pathExtension.lowercased()
             let markdownHint = ["md", "markdown"].contains(ext)
@@ -742,14 +780,33 @@ public final class AppRuntime: ObservableObject {
         if let url { await files.releaseDestination(url, ownerSessionID: session) }
         return true
     }
-    public func closeAll() async -> Bool {
-        for session in workspace.tabs.map(\.sessionID) { if !(await close(session)) { return false } }
+    var canCloseReadingWindow: Bool {
+        workspaceLifecycle != .choosingFiles && workspace.isEmpty && pendingOpens.isEmpty
+    }
+
+    public func closeAll() async -> Bool { await reviewClose(quitting: false) }
+
+    public func prepareToQuit() async -> Bool { await reviewClose(quitting: true) }
+
+    private func reviewClose(quitting: Bool) async -> Bool {
+        guard workspaceLifecycle == .active else { return workspaceLifecycle == .quitting }
+        workspaceLifecycle = .reviewingClose
+        defer { if workspaceLifecycle == .reviewingClose { workspaceLifecycle = .active } }
+        if quitting, !(await closeSettings()) { return false }
+        while !canCloseReadingWindow {
+            if let opening = pendingOpens.values.first {
+                await opening.value
+            } else if let session = workspace.tabs.first?.sessionID {
+                guard await close(session) else { return false }
+            }
+        }
+        if quitting {
+            guard !settings.hasDraftChanges else { return false }
+            workspaceLifecycle = .quitting
+        }
         return true
     }
-    public func prepareToQuit() async -> Bool {
-        guard await closeSettings() else { return false }
-        return await closeAll()
-    }
+
     public func closeSettings() async -> Bool {
         guard settings.hasDraftChanges else { return true }
         let action = await alert("Save Settings changes?", detail: "Unsaved model, appearance, and credential changes are still in this draft.", buttons: ["Save","Discard","Cancel"], window: NSApp.keyWindow)

@@ -2,6 +2,12 @@
 
 Bipara is experimental. The results below apply to the source and workflows checked. Each published installer has its own compatibility and qualification record. [GitHub Releases](https://github.com/willaaaaaaaaa/bipara/releases)
 
+## Workspace and worker lifecycle
+
+On 2026-12-03 (UTC+8), the native Debug app built on arm64 macOS 27.0.1 with Xcode 27.2. All 392 Swift tests passed. The offline Python suite passed 439 tests and skipped the formal-release attribution check. The tested working tree is based on `5c3293a`. The SHA-256 of `git diff -- Sources Tests` is `577c004fcd1781ccad121d761f85b01fed58cb2c50175f4075a2b6759c98aa95`.
+
+Offline regressions covered file selection and imports during close review, Settings draft reconciliation, and resuming a translation while its worker still held a cancelled request. Process fixtures covered a worker crash with both queued and sent requests, as well as a crash between a terminal reply and the next batch or rate-limit retry. The coordinator tests checked both orders of a recoverable rate limit and a sibling queue interruption. Interactive native UI, live providers, and distribution remain separate acceptance checks.
+
 ## Internal reliability checks
 
 On 2026-12-02 (UTC+8), 154 Core tests, 45 worker gateway tests and 154 selected app tests passed on the arm64 working tree based on `35f29a9` with macOS 27.0.1 and Xcode 27.2. Coverage included v1–v6 Markdown planning and recovery, saving a confirmed job before its first result, credential rollback and rotation while queued, filename aliases on case-insensitive APFS, reader projections, cancellation and worker failure. The Swift integration tests used the locally rebuilt worker bundles. The offline Python suite passed 439 tests and skipped the formal-runtime attribution check. The SHA-256 of `git diff -- Sources Tests Worker` against that base was `c17a59480db2ff6165845bc45be30e5ebd2fee698be4e06e1543d74092218416`. Native UI, real-provider, other filesystem and distribution acceptance remain separate.

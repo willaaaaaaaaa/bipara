@@ -23,6 +23,11 @@ final class ScriptedGateway: ModelGateway, @unchecked Sendable {
     var transformResult: (@Sendable (TranslateBatchRequest, inout TranslateBatchResult) -> Void)?
     /// Optional text prefix used in replies.
     var replyPrefix = "译"
+    var attemptSender: TranslationBatchSender?
+
+    func beginTranslationAttempt() -> TranslationBatchSender {
+        attemptSender ?? translateBatch(_:configuration:resolveCredentials:)
+    }
 
     private func record(_ entry: Recorded) -> (count: Int, prefix: String) {
         lock.lock()
@@ -456,6 +461,68 @@ struct CoordinatorTests {
         #expect(workspace.tabs[index].document.translations.count == 80)
     }
 
+    enum MixedWorkerOutcome: CaseIterable {
+        case limitFirst, interruptionFirst, secondLimit, quota, unitMismatch
+    }
+
+    @Test(arguments: MixedWorkerOutcome.allCases)
+    func workerInterruptionPreservesSiblingRetryEligibility(_ scenario: MixedWorkerOutcome) async throws {
+        let source = (0..<80).map { "Sentence number \($0)." }.joined(separator: "\n")
+        let workspace = WorkspaceStore()
+        let index = try workspace.newTab(source: source)
+        let gateway = ScriptedGateway()
+        let limit = GatewayError(code: .rateLimited, retryAfterMS: 25, httpStatus: 429, providerCode: "1302")
+        let quota = GatewayError(code: .rateLimited, httpStatus: 429, providerCode: "1308")
+        let crash = GatewayError(code: .workerDied, isLocal: true)
+        let interruption = WorkerQueueInterruption(cause: crash)
+        var queuedCredential: ModelCredentialResolver?
+        var sent = 0
+        var replaySubmitted = false
+
+        @MainActor @Sendable func send(_ request: TranslateBatchRequest, _: ModelConfiguration,
+                                       _ credential: @escaping ModelCredentialResolver) async throws -> TranslateBatchResult {
+            if request.units.count == 16 {
+                queuedCredential = credential
+                try await appWaitUntil {
+                    if scenario == .limitFirst { return replaySubmitted }
+                    return sent == (scenario == .secondLimit ? 2 : 1)
+                }
+                throw interruption
+            }
+            if request.rateLimitReplayDeadline != nil {
+                replaySubmitted = true
+                if scenario != .secondLimit { throw interruption }
+            }
+            _ = try credential()
+            sent += 1
+            if scenario == .limitFirst || (scenario == .secondLimit && sent == 1) { throw limit }
+            // Admission observes this typed error once the coordinator consumes the other batch's interruption.
+            try await appWaitUntil {
+                guard let queuedCredential else { return false }
+                do { _ = try queuedCredential(); return false }
+                catch { return error is WorkerQueueInterruption }
+            }
+            if scenario == .unitMismatch { throw GatewayError(code: .invalidOutput, validationFailure: .unitMismatch) }
+            throw scenario == .quota ? quota : limit
+        }
+
+        gateway.attemptSender = send
+        let snapshot = DispatchFixtures.snapshot(provider: "glm", model: "glm-5.3-flash", effort: .low)
+        let binding = RuntimeModelBinding(configurationID: UUID(), baseURL: WorkerContract.glmStandardBaseURL, provider: "glm")
+        let expected = switch scenario {
+        case .quota: quota
+        case .secondLimit: limit
+        case .limitFirst, .interruptionFirst, .unitMismatch: crash
+        }
+        await #expect(throws: expected) {
+            try await TranslationCoordinator(gateway: gateway).translate(tabIndex: index, workspace: workspace, snapshot: snapshot,
+                                                                         binding: binding, credential: DispatchFixtures.credential())
+        }
+        #expect(workspace.tabs[index].job.state == (expected == crash ? .paused : .failed))
+        #expect(sent == (scenario == .secondLimit ? 2 : 1))
+        #expect(replaySubmitted == (scenario == .limitFirst || scenario == .secondLimit))
+    }
+
     @Test(arguments: ["1302", "1308", "", "long", "local"])
     func glmReplayStopsAfterSecondFailureAndSkipsIneligibleErrors(_ code: String) async throws {
         let gateway = ScriptedGateway()
@@ -536,7 +603,7 @@ struct CoordinatorRealWorkerTests {
 }
 
 @MainActor
-@Suite("Settings changes across worker admission")
+@Suite("Translation across worker admission")
 struct CoordinatorAdmissionTests {
     enum SettingsChange: CaseIterable {
         case rotate, delete, deleteKey, retarget, authentication
@@ -639,6 +706,201 @@ struct CoordinatorAdmissionTests {
         #expect(!exists("cancelled", in: directory))
     }
 
+    @Test func resumeWaitsForTheOnlyCancelledFrameWhileAnotherTabTranslates() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let gateway = PythonModelGateway(executableURL: try gatedWorker(in: directory), expectedMaxInflight: 2)
+        defer { Task { await gateway.shutdown() } }
+        let coordinator = TranslationCoordinator(gateway: gateway)
+        let workspace = WorkspaceStore()
+        let first = try workspace.newTab(source: "First tab.")
+        let other = try workspace.newTab(source: "Other tab.")
+        let snapshot = DispatchFixtures.snapshot()
+        func start(_ index: Int, key: String) -> Task<Void, Error> {
+            Task {
+                try await coordinator.translate(tabIndex: index, workspace: workspace, snapshot: snapshot,
+                                                binding: DispatchFixtures.binding(), credential: DispatchFixtures.credential(key))
+            }
+        }
+
+        let original = start(first, key: "original")
+        try await waitUntil { exists("received-1", in: directory) }
+        coordinator.cancel(tabIndex: first, workspace: workspace)
+        await #expect(throws: CancellationError.self) { try await original.value }
+        try await waitUntil { exists("cancelled", in: directory) }
+        let resumed = start(first, key: "resume")
+        try await waitUntil {
+            let status = await gateway.diagnostics()
+            return status.waiting == 1 || exists("received-2", in: directory)
+        }
+        let independent = start(other, key: "other")
+        try await waitUntil { exists("received-2", in: directory) }
+        #expect(try receivedKey(2, in: directory) == "other")
+        try release(2, in: directory)
+        try release(1, in: directory)
+        try await waitUntil { exists("received-3", in: directory) }
+        #expect(try receivedKey(3, in: directory) == "resume")
+        try release(3, in: directory)
+        try await independent.value
+        try await resumed.value
+        #expect(workspace.tabs.map(\.job.state) == [.completed, .completed])
+        #expect(workspace.tabs.map { $0.document.translations.count } == [1, 1])
+        await gateway.shutdown()
+    }
+
+    @Test func workerExitFailsSentBatchesAndPausesUnsentTabsUntilResume() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let gateway = PythonModelGateway(executableURL: try gatedWorker(in: directory, slots: 4))
+        defer { Task { await gateway.shutdown() } }
+        let suite = "dev.bipara.test.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let keys = FaultCredentials()
+        SavedResponsesFixture.install(defaults)
+        let app = AppRuntime(gateway: gateway, keychain: keys, defaults: defaults)
+        keys.prepareDefault(app.settings, defaults: defaults)
+        let workspace = app.workspace
+        var jobs: [Task<Void, Never>] = []
+        let manyUnits = (0..<80).map { "Sentence number \($0)." }.joined(separator: "\n")
+        for number in 1...5 {
+            let index = try workspace.newTab(source: number == 4 ? manyUnits : "Tab number \(number).")
+            let session = workspace.tabs[index].sessionID
+            jobs.append(Task { await app.translate(session) })
+            if number <= 4 { try await waitUntil { exists("received-\(number)", in: directory) } }
+        }
+        // The fourth tab has one sent batch and one waiter. The fifth only waits.
+        try await waitUntil { await gateway.diagnostics().waiting == 2 }
+        let configuration = ModelConfiguration(provider: "openai", model: "fixture", profile: "openai-json-schema-v1",
+                                               baseURL: WorkerContract.openAIStandardBaseURL, effort: .auto, apiKey: "fixture")
+        let direct = Task {
+            try await gateway.translateBatch(.init(sourceLanguage: .en, targetLanguage: .zh, contextBefore: "", contextAfter: "",
+                                                   units: [.init(unitID: UUID(), kind: .sentence, text: "Standalone.")]),
+                                             configuration: configuration)
+        }
+        let alignment = Task {
+            try await gateway.alignSelection(.init(readingText: "Source", counterpartText: "译文", before: "", selectedText: "Source", after: ""),
+                                             configuration: configuration)
+        }
+        try await waitUntil { await gateway.diagnostics().waiting == 4 }
+        try Data().write(to: directory.appendingPathComponent("crash"))
+        let crash = GatewayError(code: .workerDied, isLocal: true)
+        await #expect(throws: crash) { try await direct.value }
+        await #expect(throws: crash) { try await alignment.value }
+        for job in jobs { await job.value }
+        #expect(app.errorMessage?.contains(GatewayError.Code.workerDied.rawValue) == true)
+        #expect(workspace.tabs.map(\.job.state) == [.failed, .failed, .failed, .failed, .paused])
+        #expect(workspace.tabs.allSatisfy { $0.job.activeBatchIDs.isEmpty && $0.job.queuedBatchIDs.isEmpty })
+        #expect(!exists("received-5", in: directory))
+        #expect(!exists("restarted", in: directory))
+
+        app.primaryAction()
+        try await waitUntil { exists("restarted", in: directory) }
+        try release(1, in: directory)
+        try await waitUntil { workspace.tabs[4].job.state == .completed }
+        #expect(app.errorMessage == nil)
+        await gateway.shutdown()
+    }
+
+    @Test func workerExitPreservesEarlierSuccessWhenOnlyRemainingBatchesAreQueued() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let gateway = PythonModelGateway(executableURL: try gatedWorker(in: directory, slots: 1), expectedMaxInflight: 1)
+        defer { Task { await gateway.shutdown() } }
+        let coordinator = TranslationCoordinator(gateway: gateway)
+        let workspace = WorkspaceStore()
+        let snapshot = DispatchFixtures.snapshot()
+        func start(_ index: Int) -> Task<Void, Error> {
+            Task {
+                try await coordinator.translate(tabIndex: index, workspace: workspace, snapshot: snapshot,
+                                                binding: DispatchFixtures.binding(), credential: DispatchFixtures.credential())
+            }
+        }
+        let source = (0..<145).map { "Sentence number \($0)." }.joined(separator: "\n")
+        let index = try workspace.newTab(source: source)
+        let job = start(index)
+        try await waitUntil { await gateway.diagnostics().waiting == 1 }
+        let other = start(try workspace.newTab(source: "Other tab."))
+        try await waitUntil { await gateway.diagnostics().waiting == 2 }
+        try release(1, in: directory)
+        try await waitUntil { exists("received-2", in: directory) }
+        try release(2, in: directory)
+        try await waitUntil {
+            let status = await gateway.diagnostics()
+            return exists("received-3", in: directory) && status.waiting == 1 && workspace.tabs[index].document.translations.count == 128
+        }
+        let completed = workspace.tabs[index].document.translations
+        try Data().write(to: directory.appendingPathComponent("crash"))
+        let crash = GatewayError(code: .workerDied, isLocal: true)
+        await #expect(throws: crash) { try await job.value }
+        await #expect(throws: crash) { try await other.value }
+        #expect(workspace.tabs.map(\.job.state) == [.paused, .failed])
+        #expect(workspace.tabs[index].document.translations == completed)
+        #expect(!exists("restarted", in: directory))
+
+        try await start(index).value
+        let final = workspace.tabs[index].document.translations
+        #expect(final.count == 145)
+        #expect(Array(final.prefix(128)) == completed)
+        #expect(workspace.tabs[index].job.state == .completed)
+        await gateway.shutdown()
+    }
+
+    @Test(arguments: [false, true])
+    func aTerminalBurstCannotRestartTheWorkerForTheNextBatchOrReplay(glmReplay: Bool) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let gateway = PythonModelGateway(executableURL: try gatedWorker(in: directory, slots: 4, terminalBurst: true))
+        defer { Task { await gateway.shutdown() } }
+        let stopped = DispatchSemaphore(value: 0)
+        let probe = Task.detached {
+            defer { stopped.signal() }
+            let request = TranslateBatchRequest(sourceLanguage: .en, targetLanguage: .zh, contextBefore: "", contextAfter: "",
+                                               units: [.init(unitID: UUID(), kind: .sentence, text: "Crash observer.")])
+            let config = ModelConfiguration(provider: "openai", model: "fixture", profile: "openai-json-schema-v1",
+                                           baseURL: WorkerContract.openAIStandardBaseURL, effort: .auto, apiKey: "fixture")
+            return try await gateway.translateBatch(request, configuration: config)
+        }
+        try await waitUntil { exists("received-1", in: directory) }
+        let coordinator = TranslationCoordinator(gateway: gateway)
+        let workspace = WorkspaceStore()
+        let total = glmReplay ? 1 : 145
+        let source = (0..<total).map { "Sentence number \($0)." }.joined(separator: "\n")
+        let index = try workspace.newTab(source: source)
+        let snapshot = glmReplay ? DispatchFixtures.snapshot(provider: "glm", model: "glm-5.3-flash", effort: .low) : DispatchFixtures.snapshot()
+        let binding = glmReplay
+            ? RuntimeModelBinding(configurationID: UUID(), baseURL: WorkerContract.glmStandardBaseURL, provider: "glm")
+            : DispatchFixtures.binding()
+        func translate() async throws {
+            try await coordinator.translate(tabIndex: index, workspace: workspace, snapshot: snapshot,
+                                            binding: binding, credential: DispatchFixtures.credential())
+        }
+        let job = Task { try await translate() }
+        try await waitUntil { exists(glmReplay ? "received-2" : "received-3", in: directory) }
+        // Keep commits on this actor pending until the observer receives the transport failure.
+        let didStop = try await MainActor.run {
+            try Data().write(to: directory.appendingPathComponent("finish"))
+            return stopped.wait(timeout: .now() + 5) == .success
+        }
+        try #require(didStop)
+        let crash = GatewayError(code: .workerDied, isLocal: true)
+        await #expect(throws: crash) { try await probe.value }
+        await #expect(throws: crash) { try await job.value }
+        #expect(workspace.tabs[index].job.state == .paused)
+        #expect(workspace.tabs[index].document.translations.count == (glmReplay ? 0 : 128))
+        #expect(!exists("restarted", in: directory))
+
+        try await translate()
+        #expect(workspace.tabs[index].job.state == .completed)
+        #expect(workspace.tabs[index].document.translations.count == total)
+        #expect(exists("restarted", in: directory))
+        await gateway.shutdown()
+    }
+
     private func waitUntil(_ condition: () async -> Bool) async throws {
         let deadline = ContinuousClock.now + .seconds(5)
         while !(await condition()) {
@@ -659,31 +921,39 @@ struct CoordinatorAdmissionTests {
         try Data().write(to: directory.appendingPathComponent("release-\(number)"))
     }
 
-    private func gatedWorker(in directory: URL) throws -> URL {
+    private func gatedWorker(in directory: URL, slots: Int = 2, terminalBurst: Bool = false) throws -> URL {
         let python = CoordinatorRealWorkerTests.repoRoot.appendingPathComponent("Worker/.venv/bin/python")
         let worker = directory.appendingPathComponent("worker.py")
         let prompts = try String(decoding: JSONEncoder().encode(WorkerContract.promptVersions), as: UTF8.self)
         let source = #"""
         #!\#(python.path)
-        import json, sys, threading, time
+        import json, os, sys, threading, time
         from pathlib import Path
 
         root = Path(__file__).parent
+        restarted = (root / "launched").exists()
+        (root / ("restarted" if restarted else "launched")).touch()
         lock = threading.Lock()
         def send(frame):
             with lock:
                 print(json.dumps(frame), flush=True)
-        def reply(request, number):
-            while not (root / f"release-{number}").exists():
-                time.sleep(0.005)
+        burst = \#(terminalBurst ? "True" : "False")
+        batch_results = []
+        def result(request):
             config = request["config"]
             rows = [{"unit_id": row["unit_id"], "text": "译文"} for row in request["input"]["units"]]
             meta = dict(provider=config["provider"], requested_model=config["model"], requested_effort=config["effort"],
                         prompt_version=request["prompt_version"], returned_model=None, input_tokens=None, output_tokens=None)
-            send(dict(v=2, type="result", id=request["id"], data=dict(translations=rows), meta=meta))
+            return dict(v=2, type="result", id=request["id"], data=dict(translations=rows), meta=meta)
+        def reply(request, number):
+            while not (burst and restarted) and not (root / f"release-{number}").exists():
+                if not restarted and (root / "crash").exists():
+                    os._exit(1)
+                time.sleep(0.005)
+            send(result(request))
 
         sys.stdin.readline()
-        send(dict(v=2, type="ready", worker_version="fixture", max_inflight=2, prompt_versions=\#(prompts)))
+        send(dict(v=2, type="ready", worker_version="fixture", max_inflight=\#(slots), prompt_versions=\#(prompts)))
         number = 0
         for line in sys.stdin:
             request = json.loads(line)
@@ -698,7 +968,21 @@ struct CoordinatorAdmissionTests {
             temporary = key.with_suffix(".tmp")
             temporary.write_text(request["credentials"]["api_key"])
             temporary.replace(key)
-            threading.Thread(target=reply, args=(request, number), daemon=True).start()
+            if burst and not restarted:
+                glm_replay = request["config"]["provider"] == "glm"
+                if glm_replay:
+                    batch_results.append(dict(v=2, type="error", id=request["id"], code="rate_limited",
+                                              http_status=429, provider_code="1302", retry_after_ms=1))
+                elif number > 1:
+                    batch_results.append(result(request))
+                if glm_replay or number == 3:
+                    while not (root / "finish").exists():
+                        time.sleep(0.005)
+                    frames = batch_results + [dict(v=2, type="fatal", code="worker_failed")]
+                    os.write(1, ("\n".join(map(json.dumps, frames)) + "\n").encode())
+                    os._exit(1)
+            else:
+                threading.Thread(target=reply, args=(request, number), daemon=True).start()
         """#
         try source.write(to: worker, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: worker.path)

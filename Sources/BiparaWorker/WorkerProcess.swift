@@ -25,6 +25,7 @@ final class WorkerInstance: @unchecked Sendable {
     let stderr = Pipe()
     var outputTask: Task<Void, Never>?
     var stderrBytes = 0
+    var stopError: GatewayError?
 
     private(set) var pending: [String: PendingRequest] = [:]
     private(set) var didCompleteHandshake = false
@@ -219,6 +220,7 @@ final class WorkerInstance: @unchecked Sendable {
 enum PendingOutcome {
     case payload(WireTerminal)
     case failure(any Error)
+    case workerLost(GatewayError)
     case cancelledByCaller
 }
 
@@ -244,6 +246,11 @@ struct GLMRoute: Hashable, Sendable {
     }
 }
 
+/// Bound once, on the manager actor, even when an attempt has no pending operations.
+final class WorkerAttempt: @unchecked Sendable {
+    var instance: WorkerInstance?
+}
+
 /// A pending (or cancelled-and-draining) request.
 final class PendingRequest: @unchecked Sendable {
     private enum DispatchState { case waiting, deferred, sent }
@@ -252,19 +259,32 @@ final class PendingRequest: @unchecked Sendable {
     let owner: UUID?
     let route: GLMRoute?
     let isTranslation: Bool
+    let belongsToAttempt: Bool
     private let lock = NSLock()
     private var continuation: CheckedContinuation<WireTerminal, Error>?
     private var outcome: PendingOutcome?
     private var dispatchState: DispatchState = .waiting
 
-    init(requestID: String, owner: UUID?, route: GLMRoute?, isTranslation: Bool) {
+    init(requestID: String, owner: UUID?, route: GLMRoute?, isTranslation: Bool, belongsToAttempt: Bool) {
         self.owner = owner
         self.route = route
         self.isTranslation = isTranslation
+        self.belongsToAttempt = belongsToAttempt
         self.requestID = requestID
     }
 
     var wasSent: Bool { lock.withLock { dispatchState == .sent } }
+
+    var isDraining: Bool {
+        lock.withLock {
+            if case .cancelledByCaller = outcome { return dispatchState == .sent }
+            return false
+        }
+    }
+
+    func failureBeforeDispatch(_ cause: GatewayError) -> any Error {
+        belongsToAttempt ? WorkerQueueInterruption(cause: cause) : cause
+    }
 
     func deferIfUnsent() {
         lock.withLock {
@@ -312,7 +332,7 @@ final class PendingRequest: @unchecked Sendable {
             lock.lock()
             defer { lock.unlock() }
             if let outcome {
-                continuation.resume(with: Self.deliver(outcome))
+                continuation.resume(with: deliver(outcome))
             } else {
                 self.continuation = continuation
             }
@@ -329,7 +349,7 @@ final class PendingRequest: @unchecked Sendable {
         outcome = terminal
         if let continuation {
             self.continuation = nil
-            continuation.resume(with: Self.deliver(terminal))
+            continuation.resume(with: deliver(terminal))
         }
     }
 
@@ -346,10 +366,12 @@ final class PendingRequest: @unchecked Sendable {
         }
     }
 
-    private static func deliver(_ outcome: PendingOutcome) -> Result<WireTerminal, Error> {
+    private func deliver(_ outcome: PendingOutcome) -> Result<WireTerminal, Error> {
         switch outcome {
         case .payload(let payload): return .success(payload)
         case .failure(let error): return .failure(error)
+        case .workerLost(let error):
+            return .failure(dispatchState == .sent ? error : failureBeforeDispatch(error))
         case .cancelledByCaller: return .failure(CancellationError())
         }
     }
@@ -464,18 +486,19 @@ actor WorkerManager {
         owner: UUID? = nil,
         route: GLMRoute? = nil,
         isTranslation: Bool = false,
+        attempt: WorkerAttempt? = nil,
         replayDeadline: ContinuousClock.Instant? = nil,
         _ prepare: @escaping PrepareDispatch
     ) async throws -> WireTerminal {
         let requestID = UUID().uuidString.lowercased()
-        let entry = PendingRequest(requestID: requestID, owner: owner, route: route, isTranslation: isTranslation)
+        let entry = PendingRequest(requestID: requestID, owner: owner, route: route, isTranslation: isTranslation, belongsToAttempt: attempt != nil)
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()
-            let instance = try await ensureReady(requestID: requestID)
+            let instance = try await ensureReady(for: entry, attempt: attempt)
             try Task.checkCancellation()
             if shuttingDown { throw GatewayError(code: .shuttingDown, isLocal: true) }
             guard case .ready(let current) = state, current.id == instance.id else {
-                throw GatewayError(code: .workerDied, isLocal: true)
+                throw entry.failureBeforeDispatch(instance.stopError ?? GatewayError(code: .workerDied, isLocal: true))
             }
             let replayWakeup = replayDeadline.map { deadline in
                 Task { [weak self] in
@@ -511,7 +534,8 @@ actor WorkerManager {
     private func canAdmit(_ entry: PendingRequest, in instance: WorkerInstance, now: ContinuousClock.Instant) -> Bool {
         guard !routeBlocks(entry, in: instance, now: now) else { return false }
         guard let owner = entry.owner else { return true }
-        return instance.pendingEntries.lazy.filter { $0.owner == owner }.count < maxRequestsPerOwner
+        let owned = instance.pendingEntries.filter { $0.owner == owner }
+        return owned.count < maxRequestsPerOwner && !owned.contains { $0.isDraining }
     }
 
     /// Reserve the next slot, skipping cooled routes. Register before the
@@ -671,19 +695,31 @@ actor WorkerManager {
     /// Brings the single instance up and waits for a VALIDATED handshake:
     /// no request — and therefore no credential — is sent before the
     /// `ready` frame's versions and max_inflight match the contract.
-    private func ensureReady(requestID: String) async throws -> WorkerInstance {
+    private func ensureReady(for entry: PendingRequest, attempt: WorkerAttempt?) async throws -> WorkerInstance {
         try Task.checkCancellation()
         if shuttingDown { throw GatewayError(code: .shuttingDown, isLocal: true) }
-        if case .ready(let instance) = state {
-            try await waitForHandshake(instance, requestID: requestID)
-            return instance
-        }
-        if case .stopping = state {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                handshakeWaiters[requestID] = (nil, continuation)
+        let instance: WorkerInstance
+        if let bound = attempt?.instance {
+            if let error = bound.stopError {
+                throw bound.didCompleteHandshake ? entry.failureBeforeDispatch(error) : error
             }
-            return try await ensureReady(requestID: requestID)
+            instance = bound
+        } else if case .ready(let current) = state {
+            instance = current
+        } else if case .stopping = state {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                handshakeWaiters[entry.requestID] = (nil, continuation)
+            }
+            return try await ensureReady(for: entry, attempt: attempt)
+        } else {
+            instance = try startWorker()
         }
+        attempt?.instance = instance
+        try await waitForHandshake(instance, requestID: entry.requestID)
+        return instance
+    }
+
+    private func startWorker() throws -> WorkerInstance {
         // The launch path contains no suspension points before state
         // becomes .ready, so concurrent first callers serialize here and
         // exactly one instance is launched (the shared startup task).
@@ -718,7 +754,6 @@ actor WorkerManager {
                 error: GatewayError(code: .startupFailed, isLocal: true)
             )
         }
-        try await waitForHandshake(instance, requestID: requestID)
         return instance
     }
 
@@ -965,7 +1000,8 @@ actor WorkerManager {
     }
 
     private func stop(_ instance: WorkerInstance, error: GatewayError, graceful: Bool) async {
-        admitting?.entry.finish(terminal: .failure(error))
+        instance.stopError = error
+        let outcome: PendingOutcome = !graceful && instance.didCompleteHandshake ? .workerLost(error) : .failure(error)
         admitting?.replayWakeup?.cancel()
         admitting = nil
         state = .stopping(instance)
@@ -974,14 +1010,14 @@ actor WorkerManager {
         handshakeFailure = (instance.id, error)
         for entry in instance.pendingEntries {
             watchdogTasks.removeValue(forKey: entry.requestID)?.cancel()
-            entry.finish(terminal: .failure(error))
+            entry.finish(terminal: outcome)
         }
         resumeHandshakeWaiters(instanceID: instance.id, error: error)
         let waiting = admissionWaiters
         admissionWaiters = []
         for waiter in waiting {
             waiter.replayWakeup?.cancel()
-            waiter.entry.finish(terminal: .failure(error))
+            waiter.entry.finish(terminal: outcome)
         }
         if graceful { instance.sendShutdown() }
         let task = Task { await instance.terminateWithEscalation(graceful: graceful) }
