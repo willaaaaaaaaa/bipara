@@ -1,6 +1,6 @@
 # Model Configuration Design
 
-This document defines model configuration, credential bindings and preferences. See [validation status](../validation.md) for current evidence.
+This document defines model configuration, credential bindings and preferences. See [validation status](../reference/validation.md) for current evidence.
 
 ## Open configuration contract
 
@@ -93,4 +93,4 @@ Use `dev.bipara.preferences.v2` for the new encoded record. If it exists but is 
 3. Read only the two legacy provider-scoped Keychain items through the existing credential interface. Stage independent configuration-scoped copies, then persist/read back the complete v2 preferences record through the Settings transaction. A missing key remains missing. Serialize credential reads with this transaction.
 4. On failure, compensate staged writes and leave v1 authoritative and readable; report compensation failures. On success, v2 becomes authoritative. Clean up superseded keys and preferences only after verified persistence. If a legacy key cannot be removed, preserve the v2 record and offer a separate cleanup action in Settings. That action retries only pending entries without repeating migration or generating new IDs.
 
-Existing v2 records retain IDs, provider, endpoint, credentials, model, effort and selection on upgrade. A missing translation direction decodes as Automatic. Preserve persisted entries and empty-list behavior. Manually added configurations use the new open profiles. A rollback build may lack the new profiles or preference field, so exercise upgrade with the new app and its paired worker. Opening an existing portable file retains its recorded attribution. Files with new profile IDs remain readable on versions that support unavailable attribution, with execution requiring a recognized matching profile. Verify these cases against the [acceptance plan](../testing.md#settings-and-provider-acceptance).
+Existing v2 records retain IDs, provider, endpoint, credentials, model, effort and selection on upgrade. A missing translation direction decodes as Automatic. Preserve persisted entries and empty-list behavior. Manually added configurations use the new open profiles. A rollback build may lack the new profiles or preference field, so exercise upgrade with the new app and its paired worker. Opening an existing portable file retains its recorded attribution. Files with new profile IDs remain readable on versions that support unavailable attribution, with execution requiring a recognized matching profile. Verify these cases against the [acceptance plan](../rules/testing.md#settings-and-provider-acceptance).

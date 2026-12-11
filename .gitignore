@@ -59,3 +59,4 @@ tmp/
 .remember/
 .cross-review/
 .my-repo-review/
+AGENTS.override.md

@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security vulnerability report (private)
+    url: https://github.com/willaaaaaaaaa/bipara/security/advisories/new
+    about: Report suspected security vulnerabilities privately instead of opening a public issue.

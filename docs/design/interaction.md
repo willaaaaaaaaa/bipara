@@ -1,6 +1,6 @@
 # Reading Interaction Design
 
-This document defines Settings, reading and document-tab behavior, including Markdown. See [validation status](../validation.md) for tested scope and [requirements](../requirements.md) for product requirements.
+This document defines Settings, reading and document-tab behavior, including Markdown. See [validation status](../reference/validation.md) for tested scope and [requirements](requirements.md) for product requirements.
 
 Model management follows the [configuration contract](model-settings.md): translation direction is a Settings preference, while the active model is shared with the toolbar.
 
@@ -88,7 +88,7 @@ The [model configuration design](model-settings.md) owns the six-field custom ed
 
 Document text defaults to Menlo at 12 points with native Chinese fallback (PingFang SC on the supported local system), normal weight, no optional ligatures and an 18-point baseline grid. Apply the same typography to the original and translation, plain-text reading, both Markdown modes and the source editor. Settings offers Monospaced, System and Serif, a 12–28-point size range, and adjustable line spacing. Existing saved typography remains unchanged until explicitly edited; fresh preferences use the editor defaults. Retain native system fonts for interface controls, readable column widths, light/dark appearances and reduced-motion support. Typography does not import an editor color theme: keep the existing source/translation palette and a neutral semantic text background across the main workspace, including the input screen. The source editor retains native semantic text colors for existing, typed and pasted content, including after typography or appearance changes.
 
-The [app icon](icons/README.md) represents parallel text. Use the icon's parallel-text motif sparingly; the reading window should remain visually quiet. Final icon sizing and platform masking need separate validation.
+The [app icon](app-icon.md) represents parallel text. Use the icon's parallel-text motif sparingly; the reading window should remain visually quiet. Final icon sizing and platform masking need separate validation.
 
 Use native window controls, menus, focus behavior, and text selection. Shortcuts are New tab (Command-T), Close tab (Command-W), Translate (Command-Return), layouts (Command-1/2/3), Settings (Command-comma), and Clear/Dismiss (Escape).
 
@@ -102,7 +102,7 @@ Keep the native About panel. Display the release version and build number, for e
 
 ## Implementation references
 
-Use the [development plan](../development-plan.md), [model workflow](model-workflow.md), [prompts](../../prompts/README.md) and [test plan](../testing.md).
+Use the [development plan](development-plan.md), [model workflow](model-workflow.md), [prompts](../../prompts/README.md) and [test plan](../rules/testing.md).
 
 ## Markdown reading
 
@@ -154,11 +154,11 @@ Selection stays in the active text view and uses the system selection color. Pre
 
 ## Validation boundary
 
-Native selection, scrolling, focus, accessibility, appearance, revision changes and cancellation require actual macOS evidence. The [native integration report](../validation.md) records the exercised cases and incomplete gates. Real-provider behavior, account access, latency and translation quality remain separate checks.
+Native selection, scrolling, focus, accessibility, appearance, revision changes and cancellation require actual macOS evidence. The [native integration report](../reference/validation.md) records the exercised cases and incomplete gates. Real-provider behavior, account access, latency and translation quality remain separate checks.
 
 ## Reading details
 
-Actual checks and remaining gates are recorded in [validation status](../validation.md).
+Actual checks and remaining gates are recorded in [validation status](../reference/validation.md).
 
 ### Clean reading and unfinished translation
 
@@ -215,6 +215,6 @@ App-owned menus, window titles, toolbar labels and dialogs follow the saved inte
 
 ### Implementation and acceptance
 
-Read [native design](technical-design.md), [model settings](model-settings.md), [document format](document-format.md) and [acceptance cases](../testing.md#reading-acceptance). Preferences remain optional on read with explicit defaults; preserve model configurations, credentials, language, typography and corrupt/newer-record protection. No portable duration field is added.
+Read [native design](technical-design.md), [model settings](model-settings.md), [document format](document-format.md) and [acceptance cases](../rules/testing.md#reading-acceptance). Preferences remain optional on read with explicit defaults; preserve model configurations, credentials, language, typography and corrupt/newer-record protection. No portable duration field is added.
 
 Reading presentation, session timing/titles, Settings and close policy use the existing state/bridge boundaries. Exercise deterministic offline fixtures and actual native rendering in both appearances and layouts; a design preview is not native UI acceptance. Record actual application build, UI and packaged-runtime results separately from real-provider evidence.

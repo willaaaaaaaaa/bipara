@@ -1,6 +1,6 @@
 # Self-Test and Acceptance Plan
 
-This plan specifies acceptance checks; actual existing evidence is recorded in the [native validation report](validation.md). The acceptance matrix is supplemented by [Settings and provider checks](#settings-and-provider-acceptance) and [reading checks](#reading-acceptance). [Development plan](development-plan.md) owns delivery order and commands. Never convert a missing prerequisite, historical result or skipped applicable suite into a pass for the new revision.
+This plan specifies acceptance checks; actual existing evidence is recorded in the [native validation report](../reference/validation.md). The acceptance matrix is supplemented by [Settings and provider checks](#settings-and-provider-acceptance) and [reading checks](#reading-acceptance). [Development plan](../design/development-plan.md) owns delivery order and commands. Never convert a missing prerequisite, historical result or skipped applicable suite into a pass for the new revision.
 
 ## Acceptance triggers
 
@@ -28,7 +28,7 @@ Run the product checks on the existing desktop using Bipara's own controls, a sy
 | Quality · Reading preferences and localization | Use the app's Light and Dark choices, switch workspace themes, and adjust text size and width. Switch English and Chinese UI. Resize the reading window using its own controls. | Both layouts stay readable without clipping. Language changes apply to app-owned labels and preserve document direction and content. Preferences save and reload. Keyboard shortcuts and app-owned accessibility names and values work for the sampled controls. Use UI-02, SET-02, SET-06, THEME-01–04, A11Y-01 and READ-06–08. |
 | Quality · Long-text responsiveness | Use the existing five-tab fixture with documents over 100 KiB and repeat the 30 measured app interactions. Cancel an active fixture job. | Preserve content and tab ownership. Meet the existing p95 ≤150 ms interaction and ≤200 ms local cancel targets on the recorded machine. Record timings and document size with the tested build. |
 
-During a requested functional acceptance round, start with `script/check.sh`, then run the [native app fixture checks](../Tests/README.md) for the affected workflows. Run the essential cases first and resolve any source loss, wrong-tab write, credential exposure or unavailable core workflow before accepting the candidate. Follow with the quality cases and record their results separately. Record the build or source fingerprint, case, expected and observed behavior, and result as pass, fail or untested. Report the exact coverage of a focused run.
+During a requested functional acceptance round, start with `script/check.sh`, then run the [native app fixture checks](../../Tests/README.md) for the affected workflows. Run the essential cases first and resolve any source loss, wrong-tab write, credential exposure or unavailable core workflow before accepting the candidate. Follow with the quality cases and record their results separately. Record the build or source fingerprint, case, expected and observed behavior, and result as pass, fail or untested. Report the exact coverage of a focused run.
 
 Run live translation as a separate product check after stating the provider, synthetic samples, request cap and cost budget. Cover both directions  for the authorized configuration. Check meaning, omissions, paragraph boundaries, failures and time to first usable result. Fixture outcomes cover app behavior with controlled responses. Live quality and compatibility require actual provider evidence.
 
@@ -47,7 +47,7 @@ Build the following original synthetic fixture families, with deterministic seed
 - Corrupt `.bipara` content: duplicate IDs/keys, invalid ranges, old/unknown schema/prompt, mismatched revision, truncated UTF-8, wrong references, and translations without attribution.
 - Provider responses: valid data, missing/duplicate/reordered IDs, extra fields, blank text, markdown-wrapped JSON, invalid quote, repeated quote, overlapping spans, truncated JSON, refusal, `length` finish, HTTP failures and timeouts.
 
-[Prompt cases](../prompts/cases.json), corpus version 7, supply 22 plain translation, eight Markdown translation and six alignment cases. Their sample outputs are valid fixed responses for offline tests; live translation is judged by meaning and invariants, not exact wording. Fixtures contain no private document or real credential.
+[Prompt cases](../../prompts/cases.json), corpus version 7, supply 22 plain translation, eight Markdown translation and six alignment cases. Their sample outputs are valid fixed responses for offline tests; live translation is judged by meaning and invariants, not exact wording. Fixtures contain no private document or real credential.
 
 ## Automated acceptance matrix
 
@@ -126,19 +126,19 @@ Run the existing offline suite and native fixture workflow during the requested 
 | ID | Evidence |
 | --- | --- |
 | SET-07 | General exposes Automatic and both explicit directions. Fresh and upgraded preferences default to Automatic. Save/Cancel behave correctly. Ambiguous recognition retains text/results, offers Settings, and makes zero requests. Interface language remains independent. New Translate and confirmed Retranslate capture current values. Resume and Retry keep their recorded direction/model even after either picker changes. |
-| SET-08 | Verify Add/Edit fields and profile-specific options against the [model configuration contract](design/model-settings.md) for the tested build. Preserve custom/legacy IDs and existing keys on upgrade. Test same-model instances, visible row metadata, empty state, deletion replacement, the toolbar position and shared selection after restart. Verify app shortcuts and narrow toolbar behavior. Exercise a toolbar switch while Settings has unrelated edits, an explicit selection edit or a staged deletion. |
+| SET-08 | Verify Add/Edit fields and profile-specific options against the [model configuration contract](../design/model-settings.md) for the tested build. Preserve custom/legacy IDs and existing keys on upgrade. Test same-model instances, visible row metadata, empty state, deletion replacement, the toolbar position and shared selection after restart. Verify app shortcuts and narrow toolbar behavior. Exercise a toolbar switch while Settings has unrelated edits, an explicit selection edit or a staged deletion. |
 | SET-10 | Exactly six fields ordered Name, Protocol, Model ID, Reasoning Effort, API Base URL and API key. New text fields are blank; both protocols and all four efforts remain selectable without filling text. No preset, vendor, catalog or Advanced controls. Verify manual custom input through outer Settings Save and reload for both protocols without vendor labels, active selection and key retention, Save/Cancel, stored-option preservation, legacy conversion requiring an explicit effort choice when needed, native screenshots and localized labels. |
 | MODEL-07 | Capture actual HTTP bodies for both protocols, both operations and all four efforts. Check URL prefixes/full overrides, auth/secret headers, output modes, temperature omission/zero, token caps, optional JSON precedence, malformed inputs, refusal/truncation, cancellation and no retry/redirect. Pass the same profiles/options through the packaged Swift/Python pipe. |
 | DOC-05 | Round-trip open-profile attribution without endpoints/options/credentials. Frozen options survive saved edits; effective edits rotate the configuration revision and prevent stale portable rebinding. Alias/vendor-label edits retain credentials, while protocol/URL/auth changes invalidate them. Existing records and retained legacy requests remain unchanged without explicit conversion. |
 | SET-09 | Read the packaged app's two Info.plist values and inspect the native About panel. Confirm both the release version and build can be identified from the display. |
-| MODEL-06 | Capture final bodies for each model and allowed effort in the [retained v2 capability mapping](design/model-settings.md#effort-capabilities-and-wire-mapping). Verify effort, output format, thinking, and the token-limit field. Exercise blank output, truncation, and errors without extra requests. Verify key isolation across vendor and URL changes, restoration of the original binding, portable attribution, and explicit rebinding. |
+| MODEL-06 | Capture final bodies for each model and allowed effort in the [retained v2 capability mapping](../design/model-settings.md#effort-capabilities-and-wire-mapping). Verify effort, output format, thinking, and the token-limit field. Exercise blank output, truncation, and errors without extra requests. Verify key isolation across vendor and URL changes, restoration of the original binding, portable attribution, and explicit rebinding. |
 | PERF-REV | Use matching short and multi-batch synthetic fixtures in both language directions. Use a monotonic clock for worker launch and readiness, dispatch, queue wait, provider invocation, validation, and commit. Record time to first complete paragraph and total completion on cold and warm runs. Report local stages separately from provider latency. Compare effort settings and models at the same endpoint. Record profile, model, effort, batch and byte counts, available token counts, call counts, failures, and translation quality. |
 
 Use endpoint-scoped eligible test accounts for opt-in real calls. Extend the live verifier to take explicit Kimi and DeepSeek test credentials before claiming real acceptance for them. Keep historical model profiles and the existing offline no-network rule covered.
 
 ## Reading acceptance
 
-The [reading refinements](design/interaction.md#reading-details) define the following acceptance requirements. Current outcomes belong in [validation status](validation.md).
+The [reading refinements](../design/interaction.md#reading-details) define the following acceptance requirements. Current outcomes belong in [validation status](../reference/validation.md).
 
 | ID | Evidence |
 | --- | --- |
@@ -205,7 +205,7 @@ Semantic evidence requires independent human review; an LLM is not the unreviewe
 
 ## Report template
 
-Use this structure for private evidence in `.local/validation/`. Update `docs/validation.md` only with concise current results and limitations.
+Use this structure for private evidence in `.local/validation/`. Update `docs/reference/validation.md` only with concise current results and limitations.
 
 ```text
 Revision/base and scope:
@@ -244,4 +244,4 @@ R24–R28 and the linked Markdown designs require the cases below. Use the Swift
 | MD-11 | Markdown/plain/bilingual/full/partial exports; source vs selection copy; referenced links, images, HTML; shared monospaced typography in both modes, literal metadata without code shading; maximum text size, narrow window, themes and both scroller styles | Exports reparse with correct block boundaries and copied literals; omitted blocks are disclosed. No image/filesystem/script fetch occurs. Native selection, cell readability, keyboard focus and app-owned accessible names are usable; format/layout/mode changes preserve the logical reading position. Rendered headings/emphasis remain distinct and metadata has no fragmented background strips. |
 | MD-12 | Opt-in live synthetic Chinese/English Markdown, with prose, nested formatting, a table, a protected code block and a multi-batch section. Include the Markdown corpus cases within the agreed call budget | Assess meaning, omissions, terminology, structural rejection rate, first readable block, total latency and actual requests/tokens. Agree provider/model/effort, sample count, maximum calls and cost before execution. Fixtures and prompt instructions do not establish real-model quality. |
 
-Before claiming availability, all applicable offline/structural cases and affected local native flows must have evidence; separately report live-provider scope and unresolved rendering limitations. Record actual checks and missing evidence in [validation status](validation.md#markdown-validation).
+Before claiming availability, all applicable offline/structural cases and affected local native flows must have evidence; separately report live-provider scope and unresolved rendering limitations. Record actual checks and missing evidence in [validation status](../reference/validation.md#markdown-validation).

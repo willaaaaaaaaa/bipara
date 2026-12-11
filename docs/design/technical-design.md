@@ -1,10 +1,10 @@
 # Native Application Design
 
-This document defines the native implementation contract. Design requirements and measured runtime behavior are separate; see [validation status](../validation.md).
+This document defines the native implementation contract. Design requirements and measured runtime behavior are separate; see [validation status](../reference/validation.md).
 
 The [model configuration design](model-settings.md) defines runtime endpoint/effort bindings, preferences migration and a single localized Settings entry.
 
-Read [architecture](../architecture.md) for decision ownership, [model workflow](model-workflow.md) for text processing, [worker protocol](worker-protocol.md) for IPC, and [development plan](../development-plan.md) for delivery order.
+Read [architecture](architecture.md) for decision ownership, [model workflow](model-workflow.md) for text processing, [worker protocol](worker-protocol.md) for IPC, and [development plan](development-plan.md) for delivery order.
 
 ## Build and module boundaries
 
@@ -20,9 +20,9 @@ Create one checked-in Xcode project, `Bipara.xcodeproj`, with shared scheme `Bip
 | `Worker/bipara_worker` | Async pipe worker, LangChain invocations, provider adapters, model output validation | Tabs, files, document editing, scheduling whole documents |
 | `prompts` | Versioned, complete system prompts, output schemas, synthetic cases | Runtime secrets or user-editable prompts |
 | `Tests` / `Worker/tests` | Swift, native UI, cross-language and Python tests | Paid calls in the default suite |
-| `docs/validation.md` | Concise current evidence and acceptance limits | Raw logs, credentials, or a second production translation engine |
+| `docs/reference/validation.md` | Concise current evidence and acceptance limits | Raw logs, credentials, or a second production translation engine |
 
-The Xcode app target compiles `Sources/BiparaApp/BiparaApp.swift` and product assets and links the local package products. SwiftPM builds the same app directory as `BiparaAppKit`, excluding the entry point and product assets, so application state and native TextKit tests exercise the shipped code. `BiparaAppKit` depends on `BiparaCore` and `BiparaWorker`; the process adapter stays behind the typed `ModelGateway` seam. The bundle identifier is `dev.bipara.Bipara`; it does not establish App Store registration. Keep signing-team values out of Git. The app icon asset catalog uses the [current master](icons/README.md); actual size/masking review remains separate.
+The Xcode app target compiles `Sources/BiparaApp/BiparaApp.swift` and product assets and links the local package products. SwiftPM builds the same app directory as `BiparaAppKit`, excluding the entry point and product assets, so application state and native TextKit tests exercise the shipped code. `BiparaAppKit` depends on `BiparaCore` and `BiparaWorker`; the process adapter stays behind the typed `ModelGateway` seam. The bundle identifier is `dev.bipara.Bipara`; it does not establish App Store registration. Keep signing-team values out of Git. The app icon asset catalog uses the [current master](app-icon.md); actual size/masking review remains separate.
 
 ### Small interfaces
 
@@ -95,7 +95,7 @@ File contains New Translation, Open, Save, Export Translation and Export Bilingu
 
 ### Translation reader and completion copy
 
-The [reader interaction](interaction.md#translation-reader) defines the user flows. The [acceptance cases](../testing.md#translation-reader-and-completion-copy) check the behavior described below.
+The [reader interaction](interaction.md#translation-reader) defines the user flows. The [acceptance cases](../rules/testing.md#translation-reader-and-completion-copy) check the behavior described below.
 
 1. **Expose full-result copy.** Route the footer and document menu through the same whole-translation command in `AppRuntime`. Recheck the active tab’s existing copy eligibility on activation. The footer additionally requires the active reading workspace in any layout with the source editor closed, a fully completed translation with prose, and no replacement in progress. Derive availability on reopen from validated results, independent of a completion animation. Reuse the plain and Markdown exporters. The initiating request owns the session, revision, result generation and pasteboard change count. Invalidate it on replacement, tab switch/close or a later copy. Recheck ownership before the pasteboard write and before displaying feedback. Check the return of the pasteboard write, and scope feedback to the originating tab.
 2. **Project the translated column.** Keep the view choice and last visible target anchor in the per-session reading presentation. Keep `LayoutMode` in `BiparaDocument` as the last paired layout. In `ReaderView`, the native text bridge and `RenderedTextIndex`, project just the target side from existing completed content and Markdown structure. Reuse native text storage, range mapping, geometry and incremental updates. Keep Markdown mode and the reader choice independent. On layout changes or explicit Save, map the visible position into a valid existing `ReadingAnchor` using a document paragraph ID, side and intra-paragraph fraction, plus the Markdown group identity and a valid reading-text offset when available. Reuse the offset only in a compatible text projection, otherwise restore by identity and fraction. Flush a pending scroll anchor before Save. Reopen via the stored paired layout; no third serialized layout, file migration or worker change is required. If the target for an incoming anchor is pending, use the closest completed passage in source order (prefer the preceding one on a tie). Keep the current passage stable as more targets arrive.
@@ -158,7 +158,7 @@ Sign the helper and nested binaries from the inside out before signing the main 
 
 For a stable local Debug identity, install an Apple Development signing certificate in Xcode and set `CODE_SIGN_IDENTITY = Apple Development` and `DEVELOPMENT_TEAM = YOUR_TEAM_ID` in the git-ignored `Config/BiparaDebug.local.xcconfig`. Use the same team and bundle identifier for successive builds. The Bipara Debug target reads this configuration in both Xcode and `script/build_and_run.sh`. Without the local file, Debug uses ad-hoc signing. Release and UI-test targets have separate signing settings.
 
-Measure bundle size, startup, RSS, process lifetime and copied-bundle operation. Preserve the local pipe-worker boundary when diagnosing failures. Public installers follow [releasing](../releasing.md): the initial policy is ad-hoc signing without Apple notarization, with explicit trust disclosure and installation qualification. The optional Developer ID policy retains notarization requirements.
+Measure bundle size, startup, RSS, process lifetime and copied-bundle operation. Preserve the local pipe-worker boundary when diagnosing failures. Public installers follow [releasing](../rules/releasing.md): the initial policy is ad-hoc signing without Apple notarization, with explicit trust disclosure and installation qualification. The optional Developer ID policy retains notarization requirements.
 
 ## Markdown structure and rendering
 
@@ -166,7 +166,7 @@ Markdown uses local parsing and a native text projection within the Swift/pipe-w
 
 ### Parser and ownership
 
-Use the Swift project's [swift-markdown](https://github.com/swiftlang/swift-markdown) parser, which builds on `cmark-gfm`, behind a small Core-owned adapter. SwiftPM and the Xcode workspace lock Swift Markdown 0.8.0 and Swift cmark 0.9.0. Their upstream notices ship as resources in the [app package](../../Sources/BiparaApp/ThirdPartyLicenses). A bounded iterative cmark preflight enforces depth and node limits before the Swift adapter converts the tree. The supported syntax follows [CommonMark](https://spec.commonmark.org/0.31.2/) plus the selected [GFM extensions](https://github.github.com/gfm/); library acceptance does not imply complete GitHub rendering parity.
+Use the Swift project's [swift-markdown](https://github.com/swiftlang/swift-markdown) parser, which builds on `cmark-gfm`, behind a small Core-owned adapter. SwiftPM and the Xcode workspace lock Swift Markdown 0.8.0 and Swift cmark 0.9.0. Their upstream notices ship as resources in the [app package](../../Sources/BiparaApp/ThirdPartyLicenses/). A bounded iterative cmark preflight enforces depth and node limits before the Swift adapter converts the tree. The supported syntax follows [CommonMark](https://spec.commonmark.org/0.31.2/) plus the selected [GFM extensions](https://github.github.com/gfm/); library acceptance does not imply complete GitHub rendering parity.
 
 Core owns format detection, immutable block/section values, source projections, translation planning and validation. App owns attributed text, TextKit geometry, hit testing, selection, menus and file panels. Worker owns only versioned bounded translation/alignment operations; it never parses or schedules the entire document. No browser runtime, JavaScript, web service or second document workflow is introduced.
 

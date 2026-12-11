@@ -2,9 +2,9 @@
 
 [English](README.md) · 简体中文 · [更新日志](CHANGELOG.md)
 
-Bipara 是一款由大语言模型驱动的原生 macOS 长文翻译与双语阅读应用，目前仅支持**英译中**和**中译英**。粘贴一篇文章，用你配置的模型翻译，就能把原文和译文放在一起读。
+Bipara 是一款由大语言模型驱动的原生 macOS 长文翻译与双语阅读应用，目前仅支持**英译中**和**中译英**，专注于本地纯文本与 Markdown 对照阅读（不涵盖 PDF/Word/OCR 解析、云端同步或常驻后台服务）。粘贴一篇文章，用你配置的模型翻译，就能把原文和译文放在一起读。
 
-![Bipara 并排显示英文 Git 指南和中文译文，两栏保留了相同的食谱改动示例](docs/images/bilingual-reader.png)
+![Bipara 并排显示英文 Git 指南和中文译文，两栏保留了相同的食谱改动示例](assets/images/bilingual-reader.png)
 
 *源码版预览。文中的 Git 示例修改了一份食谱，两栏都保留了原样的增删行，可以对着译文读懂这次改动。*
 
@@ -21,7 +21,7 @@ Bipara 是一款由大语言模型驱动的原生 macOS 长文翻译与双语阅
 
 在发行附件中选择与你的 Mac 芯片相符的 DMG。系统要求、校验和及验收范围见对应的发行页。[下载 macOS 版 Bipara](https://github.com/willaaaaaaaaa/bipara/releases/latest)
 
-应用已内置 Python。安装、升级及 macOS 安全提示的处理方式见[安装与信任说明](docs/releasing.md#install-and-publish)。
+应用已内置 Python。安装、升级及 macOS 安全提示的处理方式见[安装与信任说明](docs/rules/releasing.md#install-and-publish)。
 
 ## 第一次翻译
 
@@ -39,7 +39,7 @@ API 密钥保存在 macOS 钥匙串中。翻译时，Bipara 会把原文片段�
 script/build_and_run.sh
 ```
 
-参与开发请先阅读[本地设置与检查](CONTRIBUTING.md#local-setup-and-checks)。需要运行离线验收时使用 `script/check.sh`，制作本地开发 DMG 使用 `script/build_dmg.sh --development`。[测试说明](Tests/README.md) · [架构](docs/architecture.md) · [验证状态](docs/validation.md)
+参与开发请先阅读[本地设置与检查](CONTRIBUTING.md#local-setup-and-checks)。需要运行离线验收时使用 `script/check.sh`，制作本地开发 DMG 使用 `script/build_dmg.sh --development`。[测试说明](Tests/README.md) · [架构](docs/design/architecture.md) · [验证状态](docs/reference/validation.md)
 
 Bipara 仍处于实验阶段。真实模型的翻译质量和完整的辅助功能体验仍在验证中。使用问题和缺陷报告见[支持](SUPPORT.md)，安全问题见[私下报告方式](SECURITY.md)。
 
