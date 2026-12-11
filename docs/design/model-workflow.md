@@ -4,13 +4,13 @@ Numeric limits are engineering bounds and evaluation targets. Use named constant
 
 Batch planning is bounded to 64 units / 8,192 UTF-8 bytes / 32 KiB serialized input. One document session may hold up to two concurrent translation batches inside four global concurrent model operations. The v2 plain output caps are 8,192/2,048 tokens; both legacy profiles keep 4096/1024. These limits bound local admission and provider work; they do not guarantee provider latency.
 
-New model configurations follow the [model configuration design](model-settings.md). Open profiles fix OpenAI to Responses and Anthropic to Messages with user-selected options. V1/v2 profiles below remain compatibility contracts for saved configurations and retained jobs. See the [validation report](../validation.md) for implementation and provider acceptance evidence.
+New model configurations follow the [model configuration design](model-settings.md). Open profiles fix OpenAI to Responses and Anthropic to Messages with user-selected options. V1/v2 profiles below remain compatibility contracts for saved configurations and retained jobs. See the [validation report](../reference/validation.md) for implementation and provider acceptance evidence.
 
-New plain-text jobs use `translation.v3`. Retry and Resume use the prompt recorded in the job. Plain-text v3 and Markdown v4/v5 distinguish exact lookup names from translatable labels, resolve idioms and terminology in context, and retain the source register, including deliberate imagery. Ordinary translation uses the v1 output schema. Single-unit recovery uses the versioned text-only schema. Alignment uses `alignment.v1`. Dispatch verifies prompt attribution. See [prompts](../../prompts/README.md) and [acceptance](../testing.md#translation-prompts). The same-response check adds no model request or repair loop. Offline evidence does not establish provider quality.
+New plain-text jobs use `translation.v3`. Retry and Resume use the prompt recorded in the job. Plain-text v3 and Markdown v4/v5 distinguish exact lookup names from translatable labels, resolve idioms and terminology in context, and retain the source register, including deliberate imagery. Ordinary translation uses the v1 output schema. Single-unit recovery uses the versioned text-only schema. Alignment uses `alignment.v1`. Dispatch verifies prompt attribution. See [prompts](../../prompts/README.md) and [acceptance](../rules/testing.md#translation-prompts). The same-response check adds no model request or repair loop. Offline evidence does not establish provider quality.
 
 ## Provider profiles and dependencies
 
-Use CPython 3.13 and the frozen dependency environment in [Worker/uv.lock](../../Worker/uv.lock). Direct runtime and development dependencies are declared in [Worker/pyproject.toml](../../Worker/pyproject.toml); PyInstaller bundles the production worker and separate test fixture. Resolve dependency changes through the normal lockfile and integration checks. Dependency conflicts require design review before changing the runtime architecture. See [validation status](../validation.md) for executed packaging and test evidence.
+Use CPython 3.13 and the frozen dependency environment in [Worker/uv.lock](../../Worker/uv.lock). Direct runtime and development dependencies are declared in [Worker/pyproject.toml](../../Worker/pyproject.toml); PyInstaller bundles the production worker and separate test fixture. Resolve dependency changes through the normal lockfile and integration checks. Dependency conflicts require design review before changing the runtime architecture. See [validation status](../reference/validation.md) for executed packaging and test evidence.
 
 Use LangChain's prompt/message composition and asynchronous model invocation. Explicit provider profiles encapsulate request differences, accepting the explicit configuration URL/profile/effort rather than global hardcoded endpoints. Install only the named modules; there is no need for a general agent executor, tool registry, LangSmith account, `langchain-community`, or an explicitly authored LangGraph workflow. [LangChain's OpenAI integration](https://docs.langchain.com/oss/python/integrations/chat/openai) provides the selected `ChatOpenAI` adapter; its presence is a library choice, not proof of GLM feature parity.
 
@@ -69,7 +69,7 @@ Source coverage is a hard invariant: paragraph ranges plus separators cover the 
 
 The app reuses a worker and a shared HTTP connection pool. It permits two batches per tab within four global operations. The provider returns a complete JSON reply for each batch. Swift and the worker validate the reply before committing the batch. A paragraph appears once all its units are committed. Reasoning, full-batch generation, a paragraph spanning batches, and queue contention can delay the first readable result. A one-batch document cannot use additional concurrency.
 
-The performance check measures local stages, provider latency, and time to first readable output separately. [Performance acceptance](../testing.md#settings-and-provider-acceptance)
+The performance check measures local stages, provider latency, and time to first readable output separately. [Performance acceptance](../rules/testing.md#settings-and-provider-acceptance)
 
 ## Translation invocation and commit
 
@@ -146,7 +146,7 @@ Acceptance needs a controlled two-document fixture with different routes to prov
 
 ## Evaluation ownership
 
-Use [prompt cases](../../prompts/cases.json) for transport fixtures and semantic checks. The [test plan](../testing.md) adds long-text, native, packaging, privacy, and live-provider gates. Record requested and returned model ID, prompt hashes, locked versions, corpus version, date, call counts, failures, and semantic findings. Keep raw private texts/credentials out of reports.
+Use [prompt cases](../../prompts/cases.json) for transport fixtures and semantic checks. The [test plan](../rules/testing.md) adds long-text, native, packaging, privacy, and live-provider gates. Record requested and returned model ID, prompt hashes, locked versions, corpus version, date, call counts, failures, and semantic findings. Keep raw private texts/credentials out of reports.
 
 Prompt failures require a minimal synthetic reproduction, expected meaning, observed output and sanitized request profile. Version the design correction and repeat the affected evaluation.
 

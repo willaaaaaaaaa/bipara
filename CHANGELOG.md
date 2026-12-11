@@ -1,5 +1,7 @@
 # Changelog
 
+All notable user-visible changes to Bipara are documented here. Releases follow Semantic Versioning 2.0.0; active engineering contracts live in `AGENTS.md` and `docs/`.
+
 ## Unreleased
 
 ### Fixed

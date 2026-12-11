@@ -168,7 +168,7 @@ Other fatal codes are `invalid_frame`, `missing_asset`, and `worker_failed`. The
 
 Turn every JSON example here into a shared fixture consumed by the Swift gateway and Python worker. Add negative cases for split UTF-8 reads, embedded newlines, duplicate keys/IDs, wrong versions, unknown fields/kinds, oversize frames, corrupt JSON, stdout pollution, out-of-order completion, duplicate terminal events, cancellation races, hung worker, EOF, and no-credentials-before-ready. Tests must launch the real worker in a fixture-only mode without network access; fixture mode is unavailable in a release bundle.
 
-A fake provider proves transport, not provider compatibility. Both live-provider and copied-bundle checks remain required by the [test plan](../testing.md).
+A fake provider proves transport, not provider compatibility. Both live-provider and copied-bundle checks remain required by the [test plan](../rules/testing.md).
 
 ## Markdown prompt extension
 

@@ -24,12 +24,12 @@ Plain-text v3 and Markdown v4/v5 use context to resolve the meaning of a phrase,
 
 Prompt fixtures use short readable unit IDs. When exercising the application IPC, map them to deterministic UUIDs in both the input and expected output; keep the case ID separately. This preserves the same prompt case without weakening the protocol's identity validation.
 
-Each worker operation makes one model call at most. The app schedules bounded [unit recovery](../docs/design/model-workflow.md#failure-and-retry-policy). Validation failure returns a typed error; uncertain correspondence returns a labeled larger match. Offline fixture tests validate packaging, dispatch and sample invariants; they do not establish that a provider follows the instructions. The separate [translation prompt checks](../docs/testing.md#translation-prompts) own live semantic acceptance.
+Each worker operation makes one model call at most. The app schedules bounded [unit recovery](../docs/design/model-workflow.md#failure-and-retry-policy). Validation failure returns a typed error; uncertain correspondence returns a labeled larger match. Offline fixture tests validate packaging, dispatch and sample invariants; they do not establish that a provider follows the instructions. The separate [translation prompt checks](../docs/rules/testing.md#translation-prompts) own live semantic acceptance.
 
-The [validation status](../docs/validation.md) records executed offline/build evidence and pending live acceptance.
+The [validation status](../docs/reference/validation.md) records executed offline/build evidence and pending live acceptance.
 
 ## Markdown translation asset
 
 New Markdown jobs use [v5](translation.markdown.v5.txt). Keep emphasis with the translated words, use valid delimiters next to punctuation, and move code with its clause. Protect code, link destinations, reference identity, strikethrough, and hard breaks. The model returns the translation output schema. Swift decides which local Markdown changes preserve the document. The worker can isolate valid rows in a partial v5 reply. Retained [v4](translation.markdown.v4.txt), [v3](translation.markdown.v3.txt), [v2](translation.markdown.v2.txt), and [v1](translation.markdown.v1.txt) prompts retain their original wording and required result shape.
 
-M01–M06 exercise emphasis, hard breaks, code reordering, reference links, table escaping, and model wording. M07 covers a CJK label followed by linked prose. M08 moves code with its condition across an emphasized phrase in the reverse translation direction. See [Markdown acceptance](../docs/testing.md#markdown-acceptance) for the live checks.
+M01–M06 exercise emphasis, hard breaks, code reordering, reference links, table escaping, and model wording. M07 covers a CJK label followed by linked prose. M08 moves code with its condition across an emphasized phrase in the reverse translation direction. See [Markdown acceptance](../docs/rules/testing.md#markdown-acceptance) for the live checks.

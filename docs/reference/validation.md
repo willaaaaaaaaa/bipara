@@ -1,6 +1,6 @@
 # Validation status
 
-Bipara is experimental. The results below apply to the source and workflows checked. Each published installer has its own compatibility and qualification record. [GitHub Releases](https://github.com/willaaaaaaaaa/bipara/releases)
+Evidence captured 2026-12-03 covering offline, native UI, build, and packaging checks for Bipara; non-normative until adopted into `docs/rules/` or `docs/design/`. Bipara is experimental. The results below apply to the source and workflows checked. Each published installer has its own compatibility and qualification record. [GitHub Releases](https://github.com/willaaaaaaaaa/bipara/releases)
 
 ## Workspace and worker lifecycle
 
@@ -36,7 +36,7 @@ The packaged offline fixture exercised reversed, missing, and duplicate model ro
 
 On 2026-11-21 (UTC+8), 70 focused Swift tests passed on the arm64 working tree based on `b1c39a1` with macOS 27.0.1 and Xcode 27.2. They covered local selection, position restoration, Markdown rendering, clipboard ownership, and configuration and credential regressions. The 191-input source manifest SHA-256 is `351877d95bf8c8284fe21e5c719989d5e407185a1b97ee266f7b917ac394fe97`.
 
-A focused native theme test passed on macOS 27.0.1 with a macOS 14.0 deployment target. It saved all three themes and checked that the translation and Copy control remained available. The fixture executable SHA-256 is `70e0a3662374d89a92f6e6f25793adae75d4aad85619b4a1f9c891f682b67c44`. Complete interactive coverage at the minimum width, VoiceOver, and system motion and transparency combinations remain open. [Reading acceptance](testing.md#translation-reader-and-completion-copy)
+A focused native theme test passed on macOS 27.0.1 with a macOS 14.0 deployment target. It saved all three themes and checked that the translation and Copy control remained available. The fixture executable SHA-256 is `70e0a3662374d89a92f6e6f25793adae75d4aad85619b4a1f9c891f682b67c44`. Complete interactive coverage at the minimum width, VoiceOver, and system motion and transparency combinations remain open. [Reading acceptance](../rules/testing.md#translation-reader-and-completion-copy)
 
 ## Installation
 
@@ -60,6 +60,6 @@ On 2026-11-21 (UTC+8), the local arm64 Mac running macOS 27.0.1 with Xcode 27.2 
 
 ## Remaining gates
 
-Complete the applicable functional, native accessibility, and installer checks against the next release candidate. Real-provider semantic quality, latency, cost, and live rate-limit recovery require separate scoped checks. [App acceptance plan](testing.md#app-functional-acceptance)
+Complete the applicable functional, native accessibility, and installer checks against the next release candidate. Real-provider semantic quality, latency, cost, and live rate-limit recovery require separate scoped checks. [App acceptance plan](../rules/testing.md#app-functional-acceptance)
 
-Formal distribution requires a protected tag, valid package signatures, binary deployment-target checks, and local installation and upgrade acceptance against the exact final DMG checksum. Record the tested macOS version and any per-app security exception. [Release procedure](releasing.md)
+Formal distribution requires a protected tag, valid package signatures, binary deployment-target checks, and local installation and upgrade acceptance against the exact final DMG checksum. Record the tested macOS version and any per-app security exception. [Release procedure](../rules/releasing.md)

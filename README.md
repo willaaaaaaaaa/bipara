@@ -2,9 +2,9 @@
 
 English · [简体中文](README.zh-CN.md) · [Changelog](CHANGELOG.md)
 
-Bipara is a native macOS app that uses large language models to translate long documents for bilingual reading. It currently supports only **English to Chinese** and **Chinese to English**. Paste an article, translate it with the model you configure, and read both languages side by side.
+Bipara is a native macOS app that uses large language models to translate long documents for bilingual reading. It currently supports only **English to Chinese** and **Chinese to English**, and focuses on local plain-text and Markdown reading (PDF/Word/OCR parsing, cloud sync, and background servers or daemons are out of scope). Paste an article, translate it with the model you configure, and read both languages side by side.
 
-![An English Git guide and its Chinese translation in Bipara, with the same recipe diff in both columns](docs/images/bilingual-reader.png)
+![An English Git guide and its Chinese translation in Bipara, with the same recipe diff in both columns](assets/images/bilingual-reader.png)
 
 *Source build preview. A Git guide explains a change to a recipe. Both columns show the exact lines the author added and removed.*
 
@@ -21,7 +21,7 @@ We can add more language pairs as people need them, using the same translate-and
 
 Choose the DMG for your Mac's chip. The release page lists macOS requirements, checksums, and tested configurations. [Download Bipara for macOS](https://github.com/willaaaaaaaaa/bipara/releases/latest)
 
-The app bundles Python. For installation, upgrades, and macOS security prompts, see [installation and trust](docs/releasing.md#install-and-publish).
+The app bundles Python. For installation, upgrades, and macOS security prompts, see [installation and trust](docs/rules/releasing.md#install-and-publish).
 
 ## Your first translation
 
@@ -39,7 +39,7 @@ Current source targets macOS 14.0 or later on Apple silicon and compatible Intel
 script/build_and_run.sh
 ```
 
-To contribute, start with [local setup and checks](CONTRIBUTING.md#local-setup-and-checks). For a requested offline acceptance run, use `script/check.sh`. For a local development DMG, use `script/build_dmg.sh --development`. [Test instructions](Tests/README.md) · [Architecture](docs/architecture.md) · [Validation status](docs/validation.md)
+To contribute, start with [local setup and checks](CONTRIBUTING.md#local-setup-and-checks). For a requested offline acceptance run, use `script/check.sh`. For a local development DMG, use `script/build_dmg.sh --development`. [Test instructions](Tests/README.md) · [Architecture](docs/design/architecture.md) · [Validation status](docs/reference/validation.md)
 
 Bipara is experimental. Real-provider translation quality and complete accessibility coverage are still being evaluated. For help or bug reports, see [Support](SUPPORT.md). For private reports, see [Security](SECURITY.md).
 

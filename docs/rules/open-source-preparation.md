@@ -16,9 +16,9 @@ Bipara is an LLM-powered native macOS translation and bilingual reading app. It 
 | Documentation | English primary README, Chinese companion, contribution instructions, privacy/security notices, MIT license and working links |
 | Hosted repository | Required checks, protected branches/tags, private vulnerability reporting and release environments configured and verified |
 
-The [repository boundaries](repository-boundaries.md) define content handling and checks. The [validation status](validation.md) records tested scope and remaining gaps; the existence of a checker or workflow is not evidence that it passed.
+The [repository boundaries](repository-boundaries.md) define content handling and checks. The [validation status](../reference/validation.md) records tested scope and remaining gaps; the existence of a checker or workflow is not evidence that it passed.
 
-Issue templates and [support guidance](../SUPPORT.md) provide contributor entry points. Maintainers review dependency alerts and submit updates through the [contribution workflow](../CONTRIBUTING.md). Before publication, verify the chosen vulnerability-reporting channel, dependency alerts, secret scanning and push protection on the actual repository, following [GitHub's repository guidance](https://docs.github.com/en/repositories/creating-and-managing-repositories/best-practices-for-repositories).
+Issue templates and [support guidance](../../SUPPORT.md) provide contributor entry points. Maintainers review dependency alerts and submit updates through the [contribution workflow](../../CONTRIBUTING.md). Before publication, verify the chosen vulnerability-reporting channel, dependency alerts, secret scanning and push protection on the actual repository, following [GitHub's repository guidance](https://docs.github.com/en/repositories/creating-and-managing-repositories/best-practices-for-repositories).
 
 ## Formal release gates
 
