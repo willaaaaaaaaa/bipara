@@ -68,7 +68,23 @@ python3 script/release.py publish --tag RELEASE_TAG --sha256 FINAL_DMG_SHA256 \
   --verified local-install --verified upgrade --tested-macos TESTED_MACOS_VERSION
 ```
 
-Replace the placeholders with the candidate's tag, final DMG checksum, and the macOS version used for both installation checks. Report the tested Mac's OS version. Set GITHUB_REPOSITORY to the selected repository and authenticate gh with the required release permission. Never change a published tag or replace its assets. Publish a new version for a source or package correction. App Store, universal packaging and an automatic in-app updater remain separate scope.
+Replace the placeholders with the candidate's tag, final DMG checksum, and the macOS version used for both installation checks. Report the tested Mac's OS version. Set GITHUB_REPOSITORY to the selected repository and authenticate gh with the required release permission. Never change a published tag or replace its assets. Publish a new version for a source or package correction. App Store, universal packaging, and silent self-patching in-app updaters remain separate scope; opt-in GitHub Releases update checks live in Settings → About.
+
+## Homebrew Cask distribution
+
+Bipara ships as a macOS `.app` bundle inside architecture-specific DMGs, so Homebrew installs it as a Cask (`brew install --cask willaaaaaaaaa/tap/bipara`) hosted in the custom tap repository `willaaaaaaaaa/homebrew-tap`.
+
+After publishing a GitHub Release, render `Casks/bipara.rb` from the verified DMG SHA-256 digests with `script/render_homebrew_cask.py`:
+
+```sh
+python3 script/render_homebrew_cask.py \
+  --version MAJOR.MINOR.PATCH \
+  --arm64-sha256 ARM64_DMG_SHA256 \
+  --x86-64-sha256 X86_64_DMG_SHA256 \
+  --output /path/to/homebrew-tap/Casks/bipara.rb
+```
+
+Omit `--x86-64-sha256` when publishing an arm64-only release, and pass `--notarized` only for `developer-id` releases that pass Apple notarization. Under the `ad-hoc` policy, the rendered Cask retains first-launch Privacy & Security caveats. Commit and push the updated `Casks/bipara.rb` to `willaaaaaaaaa/homebrew-tap`. Submitting `Casks/b/bipara.rb` to official `Homebrew/homebrew-cask` requires Apple Developer ID signing, notarization, and Homebrew's public notability thresholds.
 
 ## Development packages
 
