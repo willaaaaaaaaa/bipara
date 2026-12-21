@@ -270,7 +270,7 @@ actor FixtureGateway:ModelGateway {
                         do { try await Task.sleep(for: .milliseconds(20)) } catch { return }
                     }
                 }
-        }.defaultSize(width:560,height:700).windowResizability(.contentSize)
+        }.defaultSize(width:580,height:700).windowResizability(.contentSize)
     }
 }
 

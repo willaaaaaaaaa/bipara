@@ -76,10 +76,12 @@ public struct PreferencesRecord: Codable, Sendable, Equatable {
     public var preferredTranslationDirection: Direction?
     public var preferredReadingWidth: ReadingWidth?
     public var skipDocumentSavePrompt: Bool?
+    public var autoCheckForUpdates: Bool?
 
     public var translationDirection: Direction { preferredTranslationDirection ?? .auto }
     public var readingWidth: ReadingWidth { preferredReadingWidth ?? .wide }
     public var dontAskToSaveOnClose: Bool { skipDocumentSavePrompt ?? false }
+    public var automaticUpdateChecksEnabled: Bool { autoCheckForUpdates ?? false }
 
     public init(
         schemaVersion: Int = 2,
@@ -278,6 +280,25 @@ public final class SettingsStore: ObservableObject {
             draft.defaultModelConfigurationID = id
         }
         record = updated
+    }
+
+    public func setAutoCheckForUpdates(_ enabled: Bool) throws {
+        guard loadFailure == nil else {
+            throw SettingsError.invalidField("stored preferences record")
+        }
+        let target: Bool? = enabled ? true : nil
+        if record.automaticUpdateChecksEnabled == enabled {
+            if draft.autoCheckForUpdates != record.autoCheckForUpdates {
+                draft.autoCheckForUpdates = record.autoCheckForUpdates
+            }
+            return
+        }
+        var updated = record
+        updated.autoCheckForUpdates = target
+        try requireWritablePreferences()
+        try persist(try JSONEncoder().encode(updated))
+        record = updated
+        draft.autoCheckForUpdates = updated.autoCheckForUpdates
     }
 
     /// The credential edit staged for one configuration. A URL change in

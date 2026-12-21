@@ -15,6 +15,7 @@ public final class AppRuntime: ObservableObject {
     public let coordinator: TranslationCoordinator
     public let gateway: any ModelGateway
     public let files: DocumentFileService
+    public let updateChecker: UpdateChecker
     @Published public var editing: Set<UUID> = []
     @Published public var composing: Set<UUID> = []
     @Published public var reading: [UUID: ReadingPresentation] = [:]
@@ -32,6 +33,7 @@ public final class AppRuntime: ObservableObject {
     /// Set when an alert directed the user to Settings; the reading view
     /// opens the Settings window in response.
     @Published public var settingsRequested = false
+    @Published public var selectedSettingsTab: SettingsTab = .preferences
     /// Test seam for scripted alert answers (consent, confirmations);
     /// production leaves it nil and the native NSAlert path runs.
     public var alertHandler: (@MainActor (String, String, [String]) async -> Int)?
@@ -89,7 +91,8 @@ public final class AppRuntime: ObservableObject {
     }
 
     public init(gateway: any ModelGateway, keychain: any CredentialStore = KeychainStore(), defaults: UserDefaults = .standard,
-                files: DocumentFileService = DocumentFileService(), pasteboard: NSPasteboard = .general) {
+                files: DocumentFileService = DocumentFileService(), pasteboard: NSPasteboard = .general,
+                updateTransport: UpdateChecker.Transport? = nil, updateBuildInfo: AppBuildInfo = .current()) {
         self.pasteboard = pasteboard
         writeClipboard = { value in
             pasteboard.clearContents()
@@ -101,6 +104,7 @@ public final class AppRuntime: ObservableObject {
         self.gateway = gateway; self.keychain = keychain; self.defaults = defaults; self.files = files
         workspace = WorkspaceStore(); settings = SettingsStore(defaults: defaults, keychain: keychain)
         coordinator = TranslationCoordinator(gateway: gateway)
+        updateChecker = UpdateChecker(buildInfo: updateBuildInfo, defaults: defaults, transport: updateTransport)
         workspace.activeSessionDidChange = { [weak self] previous in
             if let previous {
                 self?.captureAnchor(for: previous)
@@ -118,18 +122,37 @@ public final class AppRuntime: ObservableObject {
         }
     }
 
-    /// The settings window title and the app-menu Settings command follow
-    /// the app's interface language. SwiftUI Commands do not reliably
-    /// re-evaluate observed state on this OS, so the native menu item is
-    /// retitled directly alongside the window.
+    public var settingsWindow: NSWindow? {
+        NSApp?.windows.first { ($0.delegate as? WindowLifecycle.Coordinator)?.settings == true }
+    }
+
+    @discardableResult
+    public func selectSettingsTab(_ tab: SettingsTab) -> Bool {
+        if let window = settingsWindow, window.attachedSheet != nil {
+            window.makeKeyAndOrderFront(nil)
+            return false
+        }
+        selectedSettingsTab = tab
+        return true
+    }
+
+    public func openSettings(tab: SettingsTab = .preferences) {
+        _ = selectSettingsTab(tab)
+        settingsRequested = true
+    }
+
+    @discardableResult
+    public func startAutomaticUpdateCheckIfNeeded() -> Task<Void, Never>? {
+        updateChecker.checkAutomaticallyIfEnabled(isEnabled: settings.record.automaticUpdateChecksEnabled)
+    }
+
     func applyLocalizedChrome(language: InterfaceLanguage? = nil) {
         let localization = language ?? settings.record.interfaceLanguage
-        for window in NSApp.windows where (window.delegate as? WindowLifecycle.Coordinator)?.settings == true {
+        guard let app = NSApp else { return }
+        for window in app.windows where (window.delegate as? WindowLifecycle.Coordinator)?.settings == true {
             window.title = AppLocalization.text("Settings", language: localization)
-        }
-        if let appItems = NSApp.mainMenu?.items.first?.submenu?.items {
-            for item in appItems where item.keyEquivalent == "," && !item.isSeparatorItem {
-                item.title = AppLocalization.text("Settings…", language: localization)
+            if let coordinator = window.delegate as? WindowLifecycle.Coordinator {
+                coordinator.updateToolbarLocalization(language: localization)
             }
         }
     }
@@ -542,7 +565,7 @@ public final class AppRuntime: ObservableObject {
             return
         }
         if await alert(title, detail: detail, buttons: ["Open Settings", "Cancel"]) == 0 {
-            settingsRequested = true
+            openSettings(tab: .preferences)
         }
     }
 
@@ -567,7 +590,7 @@ public final class AppRuntime: ObservableObject {
         guard !Task.isCancelled, let current = workspace.index(of: session),
               workspace.tabs[current].document.jobSnapshot == snapshot else { return }
         if action == 0 { await translate(session, retranslate: true) }
-        else if action == 1 { settingsRequested = true }
+        else if action == 1 { openSettings(tab: .preferences) }
     }
 
     /// Revalidates a binding-sheet choice against the saved record at
