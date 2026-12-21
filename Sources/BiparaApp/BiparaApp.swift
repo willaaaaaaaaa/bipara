@@ -47,10 +47,18 @@ enum BiparaEntry {
 struct BiparaApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var runtime = AppRuntime.production()
+    @State private var startedUpdateCheck = false
     var body:some Scene {
         Window("Bipara",id:"main"){
             WorkspaceView(runtime:runtime)
-                .onAppear{delegate.runtime=runtime;NSApp.activate(ignoringOtherApps:true)}
+                .onAppear{
+                    delegate.runtime=runtime
+                    NSApp.activate(ignoringOtherApps:true)
+                    if !startedUpdateCheck {
+                        startedUpdateCheck = true
+                        runtime.startAutomaticUpdateCheckIfNeeded()
+                    }
+                }
                 .onOpenURL { url in runtime.requestOpen(url) }
         }.defaultSize(width:1000,height:720).commands{AppCommands(runtime:runtime)}
         // The settings surface is a dedicated native window (not the
@@ -60,7 +68,7 @@ struct BiparaApp: App {
         // one localized command keeps the single-entry contract.
         Window("Settings",id:"settings"){
             SettingsContent(runtime:runtime)
-        }.defaultSize(width:560,height:700).windowResizability(.contentSize)
+        }.defaultSize(width:580,height:700).windowResizability(.contentSize)
     }
 }
 

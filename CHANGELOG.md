@@ -4,6 +4,17 @@ All notable user-visible changes to Bipara are documented here. Releases follow 
 
 ## Unreleased
 
+## 0.3.0 (2026-12-21)
+
+### Added
+
+- Add a native Preferences and About toolbar in Settings and route **About Bipara** to the About page showing app version, build number, source revision, repository links, MIT license, manual GitHub Releases update checks, an opt-in automatic update check toggle, and a copyable Homebrew upgrade command.
+- Add Homebrew Cask distribution support (`willaaaaaaaaa/tap/bipara`) and a deterministic Cask generator (`script/render_homebrew_cask.py`).
+
+### Changed
+
+- Refresh the English and Simplified Chinese READMEs with Homebrew and GitHub Releases install steps, first-launch trust guidance, workflow summaries, security disclosures, and platform verification status.
+
 ### Fixed
 
 - Quitting or closing the main window reviews documents opened while another document's save prompt is visible.

@@ -1122,4 +1122,103 @@ final class BiparaUITests: XCTestCase {
         app.buttons["settings.model.cancel"].click()
     }
 
+    func testSettingsAboutTabToolbarAndAppMenuRouting() {
+        launch()
+        app.typeKey(",", modifierFlags: .command)
+        let settings = app.windows["Bipara.Settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["settings.save"].waitForExistence(timeout: 5))
+
+        let appearance = app.popUpButtons["settings.appearance"]
+        XCTAssertTrue(appearance.waitForExistence(timeout: 5))
+        appearance.click()
+        app.menuItems["Dark"].firstMatch.click()
+        XCTAssertTrue(app.buttons["settings.save"].isEnabled)
+
+        let aboutTab = settings.toolbars.buttons["About"].firstMatch
+        let preferencesTab = settings.toolbars.buttons["Preferences"].firstMatch
+        XCTAssertTrue(aboutTab.waitForExistence(timeout: 5))
+        XCTAssertTrue(preferencesTab.exists)
+        aboutTab.click()
+
+        XCTAssertTrue(settings.staticTexts["about.version"].waitForExistence(timeout: 5))
+        XCTAssertTrue(settings.staticTexts["about.source"].exists)
+        XCTAssertTrue(settings.descendants(matching: .any)["about.updates.status"].firstMatch.exists)
+        XCTAssertTrue(settings.buttons["about.updates.checkNow"].exists)
+        XCTAssertTrue(settings.buttons["about.updates.checkNow"].isEnabled)
+        let autoCheck = settings.switches["about.updates.autoCheck"]
+        XCTAssertTrue(autoCheck.exists)
+        XCTAssertEqual((autoCheck.value as? NSNumber)?.intValue, 0)
+        XCTAssertTrue(settings.buttons["about.link.repository"].exists)
+        XCTAssertTrue(settings.buttons["about.link.releases"].exists)
+        XCTAssertTrue(settings.buttons["about.link.issues"].exists)
+        XCTAssertTrue(settings.staticTexts["MIT License"].exists)
+        capture("settings-about-en")
+
+        preferencesTab.click()
+        XCTAssertTrue(app.buttons["settings.save"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["settings.save"].isEnabled)
+        app.buttons["settings.cancel"].click()
+        XCTAssertFalse(app.buttons["settings.save"].isEnabled)
+
+        // Choosing About Bipara while a model editor sheet is open preserves the sheet without switching tabs.
+        app.buttons["settings.models.add"].click()
+        let modelName = app.textFields["settings.model.name"]
+        XCTAssertTrue(modelName.waitForExistence(timeout: 5))
+        modelName.click()
+        modelName.typeText("Unsaved sheet draft")
+        let appMenu = app.menuBars.menuBarItems.element(boundBy: 1)
+        appMenu.click()
+        let aboutBeforeSave = appMenu.menuItems["About Bipara"].firstMatch
+        XCTAssertTrue(aboutBeforeSave.waitForExistence(timeout: 5))
+        aboutBeforeSave.click()
+        XCTAssertTrue(modelName.exists)
+        XCTAssertEqual(modelName.value as? String, "Unsaved sheet draft")
+        app.buttons["settings.model.cancel"].click()
+
+        let language = app.popUpButtons["settings.language"]
+        XCTAssertTrue(language.waitForExistence(timeout: 5))
+        language.click()
+        app.menuItems["简体中文"].firstMatch.click()
+        app.buttons["settings.save"].click()
+        XCTAssertTrue(settings.toolbars.buttons["关于"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(settings.toolbars.buttons["偏好设置"].firstMatch.exists)
+
+        // Verify both app-menu items update live while Settings remains the key window.
+        appMenu.click()
+        XCTAssertTrue(appMenu.menuItems["关于 Bipara"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(appMenu.menuItems["设置…"].firstMatch.exists)
+        app.typeKey(.escape, modifierFlags: [])
+
+        // Switch back to English while Settings stays key and confirm live restoration.
+        language.click()
+        app.menuItems["English"].firstMatch.click()
+        app.buttons["settings.save"].click()
+        XCTAssertTrue(settings.toolbars.buttons["About"].firstMatch.waitForExistence(timeout: 5))
+        appMenu.click()
+        XCTAssertTrue(appMenu.menuItems["About Bipara"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(appMenu.menuItems["Settings…"].firstMatch.exists)
+        app.typeKey(.escape, modifierFlags: [])
+
+        // Switch back to Chinese, close Settings, and open About directly via the localized app menu.
+        language.click()
+        app.menuItems["简体中文"].firstMatch.click()
+        app.buttons["settings.save"].click()
+        XCTAssertTrue(settings.toolbars.buttons["关于"].firstMatch.waitForExistence(timeout: 5))
+
+        settings.buttons[XCUIIdentifierCloseWindow].click()
+        let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: settings)
+        XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 5), .completed)
+
+        appMenu.click()
+        let aboutMenuItem = appMenu.menuItems["关于 Bipara"].firstMatch
+        XCTAssertTrue(aboutMenuItem.waitForExistence(timeout: 5))
+        aboutMenuItem.click()
+
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        XCTAssertTrue(settings.staticTexts["about.version"].waitForExistence(timeout: 5))
+        XCTAssertTrue(settings.staticTexts["MIT 协议"].exists)
+        capture("settings-about-zh")
+    }
+
 }

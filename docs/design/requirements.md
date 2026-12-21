@@ -4,7 +4,7 @@ The tables below define product behavior, including Markdown reading. See [valid
 
 ## Context and scope
 
-- **Implemented scope**: Native macOS app targeting macOS 14.0+ with plain-text and Markdown reading (`R1`–`R8`, `R10`–`R21`, `R23`–`R31`), paired layouts and Translation Reader, whole-document Copy Translation, multi-tab concurrency, custom six-field model configuration with Keychain storage, bundled Python 3.13 LangChain pipe worker (`R9`), versioned `.bipara` schema v1–v3 persistence, and single-path `/Applications` installation with downgrade protection; offline suites and focused local native runs are recorded in [validation status](../reference/validation.md).
+- **Implemented scope**: Native macOS app targeting macOS 14.0+ with plain-text and Markdown reading (`R1`–`R8`, `R10`–`R21`, `R23`–`R32`), paired layouts and Translation Reader, whole-document Copy Translation, multi-tab concurrency, custom six-field model configuration with Keychain storage, Settings Preferences/About toolbar with opt-in GitHub Releases update checks, bundled Python 3.13 LangChain pipe worker (`R9`), versioned `.bipara` schema v1–v3 persistence, and single-path `/Applications` installation with downgrade protection; offline suites and focused local native runs are recorded in [validation status](../reference/validation.md).
 - **Pending targets**: Complete native accessibility and minimum-width UI acceptance, bounded opt-in real-provider evaluation (semantic quality, latency, cost, and live rate-limit recovery), cross-version macOS 14 and Intel runtime acceptance, clean-machine testing, and formal qualified DMG releases (`R6`, `R11`); explicit LangGraph orchestration (`R9`) and future iPad/iPhone versions (`R6`) remain deferred targets.
 
 ## Objective
@@ -40,6 +40,7 @@ Provide a native macOS translation and bilingual reading app powered by large la
 | R29 | Source and DMG installs share one application in /Applications, reject downgrades and expose the source revision in About Bipara. Packaging and QA remove temporary app copies after use. |
 | R30 | Offer a per-tab Translation Reader alongside paired reading. Keep the translated text selectable, and preserve the reading position when switching layouts. |
 | R31 | When a complete translation is ready, expose the existing whole-document Copy Translation action at the foot of every reading layout. Only an explicit copy action writes to the clipboard. |
+| R32 | Provide an About tab in Settings (also opened from About Bipara) displaying app identity, release version, build number, source revision, repository/release/issue links, MIT license, manual GitHub Releases update checks, and an opt-in automatic update check toggle (default off) with a copyable Homebrew upgrade command. |
 
 The [reader and copy interaction](interaction.md#translation-reader) defines R30 and R31. See [acceptance cases](../rules/testing.md#translation-reader-and-completion-copy) and [validation status](../reference/validation.md#translation-reader-and-completion-copy) for evidence.
 

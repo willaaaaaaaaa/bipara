@@ -249,7 +249,11 @@ public struct WorkspaceView: View {
                 }
             }
             if active == nil {
-                Button(t("Add Model in Settings…")) { openWindow(id: "settings") }
+                Button(t("Add Model in Settings…")) {
+                    if runtime.selectSettingsTab(.preferences) {
+                        openWindow(id: "settings")
+                    }
+                }
             }
         } label: {
             Text(active.map { $0.selectionLabel(in: settings.record.modelConfigurations, effortLabel: $0.effort.label(t)) } ?? t("Active Model")).lineLimit(1)
@@ -482,12 +486,28 @@ private struct TranslationJobStatus: View {
 
 public struct SettingsContent: View {
     @ObservedObject var runtime: AppRuntime
-    public init(runtime:AppRuntime){self.runtime=runtime}
-    public var body:some View {
-        SettingsView(store:runtime.settings,keychain:runtime.keychain)
-            .navigationTitle(runtime.text("Settings"))
-            .background(WindowLifecycle(runtime:runtime,settings:true))
-            .onChange(of:runtime.settings.record){_, record in runtime.appearance.apply(record.appearance)}
+    @ObservedObject private var settings: SettingsStore
+    public init(runtime: AppRuntime) {
+        self.runtime = runtime
+        self.settings = runtime.settings
+    }
+    public var body: some View {
+        Group {
+            switch runtime.selectedSettingsTab {
+            case .preferences:
+                SettingsView(store: runtime.settings, keychain: runtime.keychain)
+            case .about:
+                AboutPane(
+                    store: runtime.settings,
+                    updateChecker: runtime.updateChecker,
+                    writeClipboard: runtime.writeClipboard
+                )
+            }
+        }
+        .navigationTitle(runtime.text("Settings"))
+        .background(WindowLifecycle(runtime: runtime, settings: true))
+        .environment(\.locale, Locale(identifier: settings.record.interfaceLanguage.rawValue))
+        .onChange(of: settings.record) { _, record in runtime.appearance.apply(record.appearance) }
     }
 }
 

@@ -1,5 +1,39 @@
+import AppKit
 import BiparaCore
 import SwiftUI
+
+public enum SettingsTab: String, CaseIterable, Sendable {
+    case preferences
+    case about
+
+    public var titleKey: String {
+        switch self {
+        case .preferences: "Preferences"
+        case .about: "About"
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .preferences: "gearshape"
+        case .about: "info.circle"
+        }
+    }
+
+    public var toolbarIdentifier: NSToolbarItem.Identifier {
+        switch self {
+        case .preferences: NSToolbarItem.Identifier("BiparaSettingsTab.preferences")
+        case .about: NSToolbarItem.Identifier("BiparaSettingsTab.about")
+        }
+    }
+
+    public init?(toolbarIdentifier: NSToolbarItem.Identifier) {
+        guard let match = Self.allCases.first(where: { $0.toolbarIdentifier == toolbarIdentifier }) else {
+            return nil
+        }
+        self = match
+    }
+}
 
 // MARK: - Effort display
 
@@ -184,7 +218,7 @@ public struct SettingsView: View {
             }
             .padding(.horizontal,20).padding(.vertical,12)
         }
-        .frame(width:560,height:700)
+        .frame(width:580,height:700)
         .sheet(item: $sheet) { kind in
             switch kind {
             case .editor(let editorKind):

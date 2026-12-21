@@ -5,9 +5,10 @@ import SwiftUI
 public struct AppCommands: Commands {
     @ObservedObject var runtime:AppRuntime
     @ObservedObject var workspace:WorkspaceStore
+    @ObservedObject var settings:SettingsStore
     @Environment(\.openWindow) private var openWindow
-    public init(runtime:AppRuntime){self.runtime=runtime;workspace=runtime.workspace}
-    private func t(_ key:String)->String{runtime.text(key)}
+    public init(runtime:AppRuntime){self.runtime=runtime;workspace=runtime.workspace;settings=runtime.settings}
+    private func t(_ key:String)->String{AppLocalization.text(key, language: settings.record.interfaceLanguage)}
     private var readerFocused:Bool{runtime.focusedWindowRole == "reader"}
     private var readingFocused:Bool{readerFocused && runtime.activeSession.map{!runtime.editing.contains($0)} == true}
     public var body:some Commands {
@@ -35,13 +36,26 @@ public struct AppCommands: Commands {
                     .disabled(workspace.activeTab?.document.canUseMarkdownPlan != true || !readerFocused)
             }
         }
+        CommandGroup(replacing: .appInfo) {
+            Button(t("About Bipara")) {
+                if runtime.selectSettingsTab(.about) {
+                    openWindow(id: "settings")
+                }
+            }
+        }
         // Exactly one localized app-menu Settings command with
         // Command-comma, opening or focusing the single settings window
         // whether the reader or the settings window is key. A plain
         // button keeps the label in the app's explicit interface language
         // (the automatic Settings-scene item would follow the system
         // locale and duplicate this command).
-        CommandGroup(replacing:.appSettings){Button(t("Settings…")){openWindow(id:"settings")}.keyboardShortcut(",")}
+        CommandGroup(replacing: .appSettings) {
+            Button(t("Settings…")) {
+                if runtime.selectSettingsTab(.preferences) {
+                    openWindow(id: "settings")
+                }
+            }.keyboardShortcut(",")
+        }
         CommandGroup(replacing:.windowArrangement){Button("Bipara"){openWindow(id:"main")}}
         CommandMenu(t("Translation")){
             Button(t("Translate / Resume")){

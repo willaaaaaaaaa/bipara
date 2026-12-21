@@ -1,6 +1,12 @@
 # Validation status
 
-Evidence captured 2026-12-03 covering offline, native UI, build, and packaging checks for Bipara; non-normative until adopted into `docs/rules/` or `docs/design/`. Bipara is experimental. The results below apply to the source and workflows checked. Each published installer has its own compatibility and qualification record. [GitHub Releases](https://github.com/willaaaaaaaaa/bipara/releases)
+Evidence captured 2026-12-21 covering offline, native UI, build, and packaging checks for Bipara; non-normative until adopted into `docs/rules/` or `docs/design/`. Bipara is experimental. The results below apply to the source and workflows checked. Each published installer has its own compatibility and qualification record. [GitHub Releases](https://github.com/willaaaaaaaaa/bipara/releases)
+
+## Release candidate v0.3.0
+
+On 2026-12-21 (UTC+8), `script/check.sh` passed on the arm64 branch based on `6148522` for the 0.3.0 candidate (About page, opt-in GitHub Releases update checker, Homebrew Cask renderer, and refreshed READMEs), using macOS 27.3 and Xcode 27.3. The run covered `script/check_public_content.py --gitleaks`, 64 tooling tests (including 9 Homebrew Cask renderer tests), both worker bundles, 405 Swift tests (154 Core, 45 Worker, 191 Swift Testing AppKit, and 15 XCTest AppKit including 13 `UpdateCheckerTests`), 439 offline Python tests with 1 formal-runtime attribution skip, and the native Debug build. Local `brew style` passed with zero offenses on the rendered `Casks/bipara.rb` output.
+
+Two focused native UI tests (`testSettingsAboutTabToolbarAndAppMenuRouting` and `testSingleLocalizedSettingsCommandAndShortcut`) passed on macOS 27.3 with offline fixtures, covering the Settings `.preference` toolbar, Preferences draft preservation across tab switches, modal sheet protection when invoking About Bipara, live English/Chinese localization of toolbar tabs and app-menu items while Settings remains key, and About Bipara routing. Real-provider translation quality, full accessibility coverage, Intel and macOS 14–26 runtime checks, and formal tagged DMG installation/upgrade qualification remain separate gates.
 
 ## Workspace and worker lifecycle
 

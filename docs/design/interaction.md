@@ -62,7 +62,7 @@ Translation displays completed paragraphs as they arrive. Cancel stops remaining
 
 The document-format control belongs to each document, as specified in [Markdown reading](#markdown-reading); it is separate from the global translation-language direction below.
 
-Provide a dedicated native Settings window. Organize low-frequency preferences into three small sections:
+Provide a dedicated native Settings window with a macOS `.preference` toolbar separating **Preferences** (`偏好设置`, opened by **Settings…** / `⌘,`) and **About** (`关于`, opened by **About Bipara** / `关于 Bipara`). Organize low-frequency preferences into three small sections:
 
 | Section | Initial controls |
 | --- | --- |
@@ -98,7 +98,9 @@ The reading-size slider has its own localized name and retains native numeric va
 
 ## About Bipara
 
-Keep the native About panel. Display the release version and build number, for example `Version 0.1.0 (1)`. `Config/Version.xcconfig` supplies `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION`, generating `CFBundleShortVersionString` and `CFBundleVersion` respectively. Increment the build number for each distributed build and change the release version when issuing a new version. [Apple distribution guidance](https://developer.apple.com/documentation/xcode/preparing-your-app-for-distribution).
+Expose an **About** (`关于`) tab inside the dedicated Settings window and route the localized **About Bipara** (`关于 Bipara`) app-menu command directly to it. Display the app icon, name, release version and build number (for example `Version 0.3.0 (Build 7)`), source revision from `BuildSource.json` (showing `unknown` when absent or `(local changes)` when dirty), and a one-line product subtitle. `Config/Version.xcconfig` supplies `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION`, generating `CFBundleShortVersionString` and `CFBundleVersion` respectively. Increment the build number for each distributed build and change the release version when issuing a new version. [Apple distribution guidance](https://developer.apple.com/documentation/xcode/preparing-your-app-for-distribution).
+
+The **Updates** (`更新`) section shows the latest check status, a **Check for Updates…** (`检查更新…`) button querying GitHub Releases (`https://api.github.com/repos/willaaaaaaaaa/bipara/releases/latest`), and an **Automatically check for updates** (`自动检查更新`) toggle that defaults to off and persists immediately without disturbing an open Preferences draft. When a newer semantic version is available, show a bounded plain-text summary of the release notes, a **Download Release…** (`前往下载…`) button opening the validated repository release URL, and a **Copy Homebrew Command** (`拷贝 Homebrew 更新命令`) button copying `brew upgrade --cask willaaaaaaaaa/tap/bipara`. The **Links & License** (`链接与许可`) section opens the GitHub repository, Releases page, and Issues page, and states the MIT License.
 
 ## Implementation references
 
